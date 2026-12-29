@@ -122,6 +122,21 @@ describe('underground belt', () => {
     expect([far.mode, tooFar.mode, far.partner]).toEqual(['in', 'in', null]);
   });
 
+  it('inserters can load an underground entrance (but not an exit)', () => {
+    const g = new Game(SEED);
+    const src = put<Chest>(g, 'chest', 1, 2);
+    put(g, 'inserter', 1, 1, N);
+    const entrance = put<Underground>(g, 'underground', 1, 0, E);
+    put<Underground>(g, 'underground', 4, 0, E);
+    const after = put<Belt>(g, 'belt', 5, 0, E);
+    src.insert('coal');
+    run(g, 4);
+    expect(entrance.canAccept('coal')).toBe(true);
+    expect(after.items).toMatchObject([{ item: 'coal', lane: 0 }]); // dropped northward onto an east belt = far (left) lane
+    const exit = g.entityAt(4, 0) as Underground;
+    expect(exit.canAccept('coal')).toBe(false);
+  });
+
   it('refunds items in the tunnel when the exit is removed', () => {
     const g = new Game(SEED);
     const entrance = put<Underground>(g, 'underground', 0, 0, E);

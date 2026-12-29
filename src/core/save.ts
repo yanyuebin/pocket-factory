@@ -1,7 +1,7 @@
 import { ENTITIES, TECHS } from './data';
 import type { Blueprint, BpEntity } from './blueprint';
 import type { Dir, EntityType } from './data';
-import { createEntity } from './entities';
+import { createEntity, RocketSilo } from './entities';
 import { Game } from './game';
 import type { CraftJob, ManualMine } from './game';
 
@@ -79,6 +79,8 @@ export function deserialize(data: SaveData): Game {
   g.blueprints = (data.blueprints ?? []).filter((b) => b.entities.every((e) => ENTITIES[e.type]));
   g.nextBlueprintId = data.nextBlueprintId ?? g.blueprints.length + 1;
   g.launches = data.launches ?? 0;
+  // App closed during the first launch animation: still show the victory screen.
+  if (g.launches === 1) for (const e of g.entities.values()) if (e instanceof RocketSilo && e.launchTicks > 0) g.victory = true;
   return g;
 }
 

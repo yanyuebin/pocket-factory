@@ -194,6 +194,26 @@ describe('hand crafting', () => {
     run(g, 3.1);
     expect(g.player.count('stone')).toBe(3);
   });
+
+  it('never destroys items when the backpack is full', () => {
+    const g = new Game(SEED);
+    g.player.slots = 2;
+    g.player.add('iron-plate', 2);
+    expect(g.craft('iron-gear')).toBe(true);
+    g.player.add('coal', 100); // both slots full
+    run(g, 2);
+    expect(g.craftQueue).toHaveLength(1); // finished gear waits instead of vanishing
+    expect(g.events).toContain('背包已满，手工制造已暂停');
+    g.player.remove('coal', 50);
+    run(g, 0.1);
+    expect(g.player.count('iron-gear')).toBe(1);
+
+    const chest = put<Chest>(g, 'chest', 0, 0);
+    for (let i = 0; i < 30; i++) chest.insert('stone');
+    expect(g.remove(chest)).toBe(false);
+    expect(g.entityAt(0, 0)).toBe(chest);
+    expect(chest.inv.count('stone')).toBe(30);
+  });
 });
 
 describe('save / load', () => {

@@ -315,7 +315,10 @@ export class Hud {
     const t = this.tool;
     if (t.kind === 'delete') {
       const e = g.entityAt(tx, ty);
-      if (e) g.remove(e);
+      if (e && !g.remove(e)) {
+        this.dragLast = null; // stop the swipe instead of repeating the "backpack full" message
+        return;
+      }
       const gh = g.ghostAt(tx, ty);
       if (gh) g.removeGhost(gh);
       return;
@@ -353,8 +356,7 @@ export class Hud {
     }
     if (t.kind === 'delete') {
       if (e) {
-        g.remove(e);
-        this.toast(`已拆除 ${ENTITIES[e.type].name}`);
+        if (g.remove(e)) this.toast(`已拆除 ${ENTITIES[e.type].name}`);
       } else {
         const gh = g.ghostAt(tx, ty);
         if (gh) g.removeGhost(gh);
@@ -464,8 +466,7 @@ export class Hud {
       }
       case 'remove':
         if (e) {
-          g.remove(e);
-          this.closePanel();
+          if (g.remove(e)) this.closePanel();
         }
         return;
       case 'put':

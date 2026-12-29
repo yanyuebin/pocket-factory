@@ -14,6 +14,7 @@ export interface Sim {
   recordProduced(item: string, n?: number): void;
   isUnlocked(recipe: string): boolean;
   currentTech(): Tech | null;
+  isResearched(tech: string): boolean;
   addResearchUnit(tech: string): void;
   miningBonus(): number;
 }
@@ -425,6 +426,25 @@ export class Underground extends LaneTrack {
     const p = this.partnerEntity(sim);
     if (!p) return 1;
     return Math.abs(p.x - this.x) + Math.abs(p.y - this.y) + 1;
+  }
+
+  /** Entrances accept items from inserters/drills on their visible (above-ground) half. */
+  private findInsertPos(lane: Lane): number | null {
+    if (this.mode !== 'in') return null;
+    for (const p of [0.25, 0, 0.5]) if (this.gapAt(p, lane)) return p;
+    return null;
+  }
+
+  override canAccept(_item: string, from?: Entity): boolean {
+    return this.findInsertPos(from ? dropLane(this.dir, from.dir) : 1) !== null;
+  }
+
+  override insert(item: string, from?: Entity): boolean {
+    const lane = from ? dropLane(this.dir, from.dir) : 1;
+    const p = this.findInsertPos(lane);
+    if (p === null) return false;
+    this.insertAt(item, p, lane);
+    return true;
   }
 
   override update(sim: Sim) {
@@ -1156,6 +1176,12 @@ export class Lab extends Entity {
   }
 
   override update(sim: Sim) {
+    if (this.active && sim.isResearched(this.active)) {
+      // The tech finished elsewhere while this unit was running: give the packs back.
+      for (const [p, n] of Object.entries(TECHS[this.active].packs)) this.packs[p] = (this.packs[p] ?? 0) + n;
+      this.active = null;
+      this.progress = 0;
+    }
     if (!this.active) {
       const tech = sim.currentTech();
       if (!tech) {

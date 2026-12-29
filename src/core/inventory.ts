@@ -5,6 +5,8 @@ const stackOf = (id: string) => ITEMS[id]?.stack ?? 50;
 /** Slot-limited item bag: each item type occupies ceil(count / stack) slots. */
 export class Inventory {
   readonly items = new Map<string, number>();
+  /** Incremented on every change (used to cache derived values). */
+  version = 0;
 
   constructor(public slots: number) {}
 
@@ -31,10 +33,25 @@ export class Inventory {
     return this.space(id) >= n;
   }
 
+  /** Would every item in `bag` fit at once? */
+  canAddAll(bag: Record<string, number>): boolean {
+    let used = this.usedSlots();
+    for (const [id, n] of Object.entries(bag)) {
+      if (n <= 0) continue;
+      const stack = stackOf(id);
+      const cur = this.count(id);
+      used += Math.ceil((cur + n) / stack) - Math.ceil(cur / stack);
+    }
+    return used <= this.slots;
+  }
+
   /** Adds as many as fit; returns how many were added. */
   add(id: string, n: number): number {
     const added = Math.max(0, Math.min(n, this.space(id)));
-    if (added > 0) this.items.set(id, this.count(id) + added);
+    if (added > 0) {
+      this.items.set(id, this.count(id) + added);
+      this.version++;
+    }
     return added;
   }
 
@@ -44,7 +61,15 @@ export class Inventory {
     const removed = Math.min(cur, n);
     if (cur - removed <= 0) this.items.delete(id);
     else this.items.set(id, cur - removed);
+    if (removed > 0) this.version++;
     return removed;
+  }
+
+  /** Replace the whole content (used by crafting). */
+  replace(entries: Iterable<[string, number]>) {
+    this.items.clear();
+    for (const [id, n] of entries) if (n > 0) this.items.set(id, n);
+    this.version++;
   }
 
   has(req: Record<string, number>, mult = 1): boolean {
@@ -66,6 +91,7 @@ export class Inventory {
 
   load(data: Record<string, number> | undefined) {
     this.items.clear();
+    this.version++;
     if (!data) return;
     for (const [id, n] of Object.entries(data)) if (n > 0 && ITEMS[id]) this.items.set(id, n);
   }

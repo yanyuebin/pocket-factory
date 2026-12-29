@@ -39,6 +39,7 @@ function save() {
     saveToStorage(localStorage, game, { x: c.x, y: c.y, zoom: c.zoom });
   } catch (err) {
     console.error('Save failed', err);
+    hud.toast('⚠️ 保存失败：存储空间不足或被系统限制');
   }
 }
 
@@ -64,8 +65,25 @@ if (import.meta.env.DEV) {
 
 window.addEventListener('resize', () => renderer.resize());
 window.addEventListener('orientationchange', () => setTimeout(() => renderer.resize(), 200));
+
+// iOS suspends the page (and requestAnimationFrame) in the background without reloading it,
+// so catch up the time spent away when the app becomes visible again.
+let hiddenAt = 0;
+let catchingUp = false;
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') save();
+  if (document.visibilityState === 'hidden') {
+    hiddenAt = Date.now();
+    save();
+    return;
+  }
+  if (!hiddenAt || catchingUp) return;
+  const away = (Date.now() - hiddenAt) / 1000;
+  hiddenAt = 0;
+  if (away < 2) return;
+  catchUp(Math.floor(Math.min(away, BALANCE.maxOfflineSeconds) * TPS), () => {
+    last = performance.now();
+    acc = 0;
+  });
 });
 window.addEventListener('pagehide', save);
 setInterval(save, 30_000);
@@ -85,6 +103,7 @@ window.addEventListener('keydown', (e) => {
 /** Fast-forward the simulation for time spent away, in slices so the UI stays responsive. */
 function catchUp(ticks: number, done: () => void) {
   if (ticks <= 0) return done();
+  catchingUp = true;
   const overlay = document.createElement('div');
   overlay.className = 'catchup';
   document.body.appendChild(overlay);
@@ -99,10 +118,13 @@ function catchUp(ticks: number, done: () => void) {
     overlay.textContent = `离线期间工厂仍在运转… ${Math.round((1 - ticks / total) * 100)}%`;
     if (ticks > 0) return void setTimeout(step, 0);
     overlay.remove();
+    catchingUp = false;
     const gained = Object.entries(game.produced)
       .map(([id, n]) => [id, n - (before[id] ?? 0)] as const)
       .filter(([, n]) => n > 0);
-    if (gained.length) hud.toast(`离线 ${Math.round(total / TPS / 60)} 分钟，工厂生产了 ${gained.reduce((s, [, n]) => s + n, 0)} 个物品`);
+    const secs = Math.round(total / TPS);
+    const away = secs >= 60 ? `${Math.round(secs / 60)} 分钟` : `${secs} 秒`;
+    if (gained.length) hud.toast(`离开了 ${away}，工厂生产了 ${gained.reduce((s, [, n]) => s + n, 0)} 个物品`);
     done();
   };
   step();
@@ -115,12 +137,12 @@ function frame(now: number) {
   acc += Math.min(now - last, 250);
   last = now;
   let n = 0;
-  while (acc >= STEP && n < 8) {
+  while (!catchingUp && acc >= STEP && n < 8) {
     game.update();
     acc -= STEP;
     n++;
   }
-  if (n === 8) acc = 0;
+  if (n === 8 || catchingUp) acc = 0;
   renderer.draw(hud.overlay);
   hud.frame(now);
   requestAnimationFrame(frame);

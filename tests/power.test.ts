@@ -129,6 +129,21 @@ describe('research', () => {
     expect(g.researchUnits['fast-inserter']).toBe(1);
   });
 
+  it('labs get their packs back if the tech finishes elsewhere mid-unit', () => {
+    const g = new Game(SEED);
+    put(g, 'pole', 0, 0);
+    put<Generator>(g, 'generator', 1, 1).insert('coal');
+    const lab = put<Lab>(g, 'lab', -3, -1);
+    lab.insert('red-science');
+    g.setResearch('electric-mining');
+    run(g, 1);
+    expect(lab.active).toBe('electric-mining');
+    g.completeResearch('electric-mining');
+    run(g, 0.1);
+    expect(lab.active).toBeNull();
+    expect(lab.packs['red-science']).toBe(1);
+  });
+
   it('steel smelting is gated by research and mining bonus applies', () => {
     const g = new Game(SEED);
     const f = put<Furnace>(g, 'furnace', 0, 0);

@@ -13,6 +13,8 @@ export interface CraftJob {
   ticks: number;
   total: number;
   give: Record<string, number>;
+  /** Finished but waiting for backpack space. */
+  waiting?: boolean;
 }
 
 export interface ManualMine {
@@ -142,6 +144,10 @@ export class Game implements Sim {
 
   currentTech(): Tech | null {
     return this.research ? TECHS[this.research] : null;
+  }
+
+  isResearched(id: string): boolean {
+    return this.researched.has(id);
   }
 
   techAvailable(id: string): boolean {
@@ -286,20 +292,32 @@ export class Game implements Sim {
     this.topology++;
   }
 
-  /** Remove an entity, returning it and its contents to the player. */
-  remove(e: Entity): void {
+  /** Everything the player gets back when removing `e` (the entity itself, its contents, tunnel items). */
+  private removalRefund(e: Entity): Record<string, number> {
+    const refund = { ...e.contents() };
+    refund[e.type] = (refund[e.type] ?? 0) + 1;
+    if (e instanceof Underground && e.mode === 'out') {
+      for (const it of e.partnerEntity(this)?.items ?? []) if (it.pos > 1) refund[it.item] = (refund[it.item] ?? 0) + 1;
+    }
+    return refund;
+  }
+
+  /**
+   * Remove an entity, returning it and its contents to the player.
+   * Refuses (returns false) when the backpack can't hold everything, so nothing is ever destroyed.
+   */
+  remove(e: Entity): boolean {
+    const refund = this.removalRefund(e);
+    if (!this.player.canAddAll(refund)) {
+      this.events.push(`背包空间不足，无法拆除${ENTITIES[e.type].name}`);
+      return false;
+    }
     if (e instanceof Underground) {
       const p = e.partnerEntity(this);
       if (p) {
         p.partner = null;
-        // Items already past the entrance tile are returned when the exit disappears.
-        if (e.mode === 'out') {
-          const lost = p.items.filter((it) => it.pos > 1);
-          p.items = p.items.filter((it) => it.pos <= 1);
-          const bag: Record<string, number> = {};
-          for (const it of lost) bag[it.item] = (bag[it.item] ?? 0) + 1;
-          this.giveToPlayer(bag);
-        }
+        // Items already past the entrance tile are part of the refund when the exit disappears.
+        if (e.mode === 'out') p.items = p.items.filter((it) => it.pos <= 1);
       }
       e.partner = null;
     }
@@ -309,9 +327,8 @@ export class Game implements Sim {
     this.topology++;
     e.sim = null;
     e.net = null;
-    const refund = { ...e.contents() };
-    refund[e.type] = (refund[e.type] ?? 0) + 1;
     this.giveToPlayer(refund);
+    return true;
   }
 
   rotate(e: Entity, dir?: Dir) {
@@ -414,9 +431,14 @@ export class Game implements Sim {
     return { placed, skipped };
   }
 
-  setRecipe(e: Assembler, recipe: string | null) {
-    if (recipe !== null && !this.isUnlocked(recipe)) return;
+  setRecipe(e: Assembler, recipe: string | null): boolean {
+    if (recipe !== null && !this.isUnlocked(recipe)) return false;
+    if (!this.player.canAddAll(e.contents())) {
+      this.events.push('背包空间不足，无法更换配方（机器里的物品放不下）');
+      return false;
+    }
     this.giveToPlayer(e.setRecipe(recipe));
+    return true;
   }
 
   giveToPlayer(bag: Record<string, number>) {
@@ -469,14 +491,24 @@ export class Game implements Sim {
   craft(recipeId: string, count = 1): boolean {
     const plan = planCraft(this.player.items, recipeId, count, this.unlocked);
     if (!plan) return false;
-    this.player.items.clear();
-    for (const [id, n] of plan.remaining) if (n > 0) this.player.items.set(id, n);
+    this.player.replace(plan.remaining);
     this.craftQueue.push(...plan.jobs);
     return true;
   }
 
-  /** How many times a recipe could be hand-crafted right now (capped). */
+  private craftCache = new Map<string, number>();
+  private craftCacheKey = '';
+
+  /** How many times a recipe could be hand-crafted right now (capped). Cached per inventory version. */
   craftableCount(recipeId: string, cap = 99): number {
+    const key = `${this.player.version}:${this.unlocked.size}`;
+    if (key !== this.craftCacheKey) {
+      this.craftCache.clear();
+      this.craftCacheKey = key;
+    }
+    const memo = `${recipeId}:${cap}`;
+    const hit = this.craftCache.get(memo);
+    if (hit !== undefined) return hit;
     let lo = 0;
     let hi = cap;
     while (lo < hi) {
@@ -484,6 +516,7 @@ export class Game implements Sim {
       if (planCraft(this.player.items, recipeId, mid, this.unlocked)) lo = mid;
       else hi = mid - 1;
     }
+    this.craftCache.set(memo, lo);
     return lo;
   }
 
@@ -535,7 +568,13 @@ export class Game implements Sim {
   private updateCrafting() {
     const job = this.craftQueue[0];
     if (!job) return;
-    if (--job.ticks > 0) return;
+    if (job.ticks > 0 && --job.ticks > 0) return;
+    // Keep finished output in the queue until the backpack has room, instead of destroying it.
+    if (!this.player.canAddAll(job.give)) {
+      if (!job.waiting) this.events.push('背包已满，手工制造已暂停');
+      job.waiting = true;
+      return;
+    }
     this.craftQueue.shift();
     this.giveToPlayer(job.give);
     const r = RECIPES[job.recipe];
