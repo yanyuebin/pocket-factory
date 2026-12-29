@@ -11,6 +11,8 @@ import {
   GOALS,
   HAND_RECIPE_FOR,
   ITEMS,
+  MODULE_SLOTS,
+  MODULES,
   OIL_CODE,
   RECIPES,
   TECHS,
@@ -21,7 +23,7 @@ import {
 import type { Dir, EntityType, Goal, Tech } from './data';
 import { decodeBlueprint, makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
-import { Assembler, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, RocketSilo, Splitter, Underground } from './entities';
+import { Assembler, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, restoreEntity, RocketSilo, Splitter, Underground } from './entities';
 import type { Sim, Slot, Status } from './entities';
 import { Inventory } from './inventory';
 import { PowerSystem } from './power';
@@ -58,6 +60,9 @@ type UndoOp =
 export type UpgradeMode = 'next' | 'max';
 
 const MAX_UNDO = 50;
+const FINITE_TECHS = Object.values(TECHS)
+  .filter((t) => !t.infinite)
+  .map((t) => t.id);
 
 export type AlertKind = 'no-power' | 'no-fuel' | 'depleted' | 'blocked' | 'rocket-ready';
 /** Entity statuses that raise an alert. */
@@ -138,6 +143,8 @@ export class Game implements Sim {
   readonly researched = new Set<string>();
   /** Completed units per tech (kept when switching research). */
   researchUnits: Record<string, number> = {};
+  /** Completed levels of infinite techs. */
+  techLevels: Record<string, number> = {};
   research: string | null = null;
   /** Techs to research after the current one, in order. */
   researchQueue: string[] = [];
@@ -214,6 +221,12 @@ export class Game implements Sim {
     return b;
   }
 
+  miningProductivity(): number {
+    let p = 0;
+    for (const [id, lv] of Object.entries(this.techLevels)) p += (TECHS[id]?.miningProductivity ?? 0) * lv;
+    return p;
+  }
+
   currentTech(): Tech | null {
     return this.research ? TECHS[this.research] : null;
   }
@@ -230,6 +243,17 @@ export class Game implements Sim {
   techAvailable(id: string): boolean {
     const t = TECHS[id];
     return !!t && !this.researched.has(id) && t.prereq.every((p) => this.researched.has(p));
+  }
+
+  /** Completed levels of an infinite tech. */
+  techLevel(id: string): number {
+    return this.techLevels[id] ?? 0;
+  }
+
+  /** Units needed to finish a tech (infinite techs get pricier each level). */
+  techCount(id: string): number {
+    const t = TECHS[id];
+    return t.infinite ? t.count * (this.techLevel(id) + 1) : t.count;
   }
 
   setResearch(id: string | null): boolean {
@@ -272,11 +296,22 @@ export class Game implements Sim {
     const t = TECHS[id];
     if (!t || this.researched.has(id)) return;
     this.researchUnits[id] = (this.researchUnits[id] ?? 0) + 1;
-    if (this.researchUnits[id] >= t.count) this.completeResearch(id);
+    if (this.researchUnits[id] >= this.techCount(id)) this.completeResearch(id);
   }
 
   completeResearch(id: string) {
     const t = TECHS[id];
+    if (t.infinite) {
+      this.techLevels[id] = this.techLevel(id) + 1;
+      delete this.researchUnits[id];
+      this.events.push(`研究完成：${t.name} 第 ${this.techLevels[id]} 级！`);
+      // Keep researching the next level unless something else is queued.
+      if (this.research === id && this.researchQueue.some((q) => this.techAvailable(q))) {
+        this.research = null;
+        this.advanceResearch();
+      }
+      return;
+    }
     this.researched.add(id);
     for (const r of t.unlocks) this.unlocked.add(r);
     delete this.researchUnits[id];
@@ -290,7 +325,7 @@ export class Game implements Sim {
 
   goalDone(goal: Goal): boolean {
     if (goal.launch) return this.launches >= goal.launch;
-    if (goal.tech === '*') return Object.keys(TECHS).every((t) => this.researched.has(t));
+    if (goal.tech === '*') return FINITE_TECHS.every((t) => this.researched.has(t));
     if (goal.tech) return this.researched.has(goal.tech);
     return (this.produced[goal.item!] ?? 0) >= goal.count!;
   }
@@ -303,7 +338,7 @@ export class Game implements Sim {
       for (const e of this.entities.values()) if (e instanceof RocketSilo) best = Math.max(best, e.parts / BALANCE.rocketParts);
       return best;
     }
-    if (goal.tech === '*') return this.researched.size / Object.keys(TECHS).length;
+    if (goal.tech === '*') return this.researched.size / FINITE_TECHS.length;
     if (goal.tech) return this.researched.has(goal.tech) ? 1 : (this.researchUnits[goal.tech] ?? 0) / TECHS[goal.tech].count;
     return Math.min(1, (this.produced[goal.item!] ?? 0) / goal.count!);
   }
@@ -426,8 +461,7 @@ export class Game implements Sim {
         for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) if (this.entityAt(d.x + dx, d.y + dy)) return false;
         if (!this.player.has(op.refund) || this.entities.has(d.id)) return false;
         for (const [id, n] of Object.entries(op.refund)) this.player.remove(id, n);
-        const e = createEntity(d.type, d.id, d.x, d.y, d.dir);
-        e.load(op.data);
+        const e = restoreEntity(op.data);
         this.addEntity(e);
         if (e instanceof Underground) {
           e.partner = null;
@@ -502,6 +536,7 @@ export class Game implements Sim {
   private removalRefund(e: Entity): Record<string, number> {
     const refund = { ...e.contents() };
     refund[e.type] = (refund[e.type] ?? 0) + 1;
+    for (const m of e.modules) refund[m] = (refund[m] ?? 0) + 1;
     if (e instanceof Underground && e.mode === 'out') {
       for (const it of e.partnerEntity(this)?.items ?? []) if (it.pos > 1) refund[it.item] = (refund[it.item] ?? 0) + 1;
     }
@@ -563,6 +598,7 @@ export class Game implements Sim {
       return '两端距离超出该地下传送带的最远距离';
     }
     if (e instanceof Chest && e.inv.usedSlots() > (createEntity(type, 0, 0, 0, 0) as Chest).inv.slots) return '箱子里的物品放不进更小的箱子';
+    if (e.modules.length > (MODULE_SLOTS[type] ?? 0)) return `${ENTITIES[type].name}的模块槽不够，请先取出模块`;
     return null;
   }
 
@@ -593,9 +629,7 @@ export class Game implements Sim {
     old.sim = null;
     old.net = null;
     this.upgrades.delete(old.id);
-    const n = createEntity(type, old.id, old.x, old.y, old.dir);
-    n.load(data);
-    this.addEntity(n);
+    this.addEntity(restoreEntity({ ...data, type }));
     this.power.dirty = true;
   }
 
@@ -703,7 +737,10 @@ export class Game implements Sim {
   /** Items still needed to finish all ghosts and upgrades. */
   ghostNeeds(): Record<string, number> {
     const need: Record<string, number> = {};
-    for (const gh of this.ghosts) need[gh.type] = (need[gh.type] ?? 0) + 1;
+    for (const gh of this.ghosts) {
+      need[gh.type] = (need[gh.type] ?? 0) + 1;
+      for (const m of gh.modules ?? []) need[m] = (need[m] ?? 0) + 1;
+    }
     for (const [id, t] of this.upgrades) need[t] = (need[t] ?? 0) + this.upgradeCost(id);
     return need;
   }
@@ -750,6 +787,8 @@ export class Game implements Sim {
       if (e instanceof Assembler && gh.recipe && this.isUnlocked(gh.recipe)) e.setRecipe(gh.recipe);
       if ((e instanceof Splitter || e instanceof Inserter) && gh.filter) this.setFilter(e, gh.filter);
       if (e instanceof Chest && gh.limit !== undefined && gh.limit !== null) this.setChestLimit(e, gh.limit);
+      // Modules the backpack can't supply yet are skipped; the building works without them.
+      for (const m of gh.modules ?? []) if (this.player.count(m) > 0) this.insertModule(e, m);
       return true;
     }
     return false;
@@ -916,10 +955,36 @@ export class Game implements Sim {
 
   /** Launch a completed rocket. */
   launchRocket(silo: RocketSilo): boolean {
-    if (!silo.launch()) return false;
+    const payload = silo.satellite;
+    if (!silo.launch(this)) {
+      if (silo.ready && silo.satellite && !silo.canReturnPacks) this.events.push('发射井里的太空研究包还没取走，放不下新的');
+      return false;
+    }
     this.launches++;
-    this.events.push(this.launches === 1 ? '🚀 火箭发射成功！' : `🚀 第 ${this.launches} 枚火箭发射成功！`);
+    const n = this.launches === 1 ? '🚀 火箭发射成功！' : `🚀 第 ${this.launches} 枚火箭发射成功！`;
+    this.events.push(payload ? `${n}卫星带回了 1000 个太空研究包` : n);
     if (this.launches === 1) this.victory = true;
+    return true;
+  }
+
+  // ------------------------------------------------------------ modules
+
+  /** Move one module from the backpack into a machine's free module slot. */
+  insertModule(e: Entity, item: string): string | null {
+    if (!MODULES[item]) return '不是模块';
+    if (e.modules.length >= e.moduleSlots) return e.moduleSlots ? '模块槽已满' : `${ENTITIES[e.type].name}没有模块槽`;
+    if (this.player.count(item) < 1) return `背包里没有${ITEMS[item].name}`;
+    this.player.remove(item, 1);
+    e.setModules([...e.modules, item]);
+    return null;
+  }
+
+  /** Take the module in slot `i` back into the backpack. */
+  removeModule(e: Entity, i: number): boolean {
+    const m = e.modules[i];
+    if (!m || !this.player.canAdd(m, 1)) return false;
+    this.player.add(m, 1);
+    e.setModules(e.modules.filter((_, k) => k !== i));
     return true;
   }
 

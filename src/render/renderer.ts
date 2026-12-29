@@ -872,6 +872,14 @@ export class Renderer {
       default:
         break;
     }
+    // Inserted modules: small coloured squares along the bottom edge.
+    for (let i = 0; i < e.modules.length; i++) {
+      ctx.fillStyle = ITEMS[e.modules[i]]?.color ?? '#fff';
+      ctx.fillRect(e.x + 0.2 + i * 0.3, e.y + s - 0.36, 0.22, 0.22);
+      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+      ctx.lineWidth = 0.03;
+      ctx.strokeRect(e.x + 0.2 + i * 0.3, e.y + s - 0.36, 0.22, 0.22);
+    }
     const pulse = 0.5 + 0.5 * ((Math.sin(tick * 0.12) + 1) / 2);
     if (POWER_WARN.has(e.status)) {
       ctx.globalAlpha = pulse;

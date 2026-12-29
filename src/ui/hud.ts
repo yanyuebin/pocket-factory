@@ -9,7 +9,9 @@ import {
   GOALS,
   INSERTER_TYPES,
   ITEMS,
+  MODULE_ITEMS,
   POLE_SPECS,
+  productivityAllowed,
   RECIPES,
   ROCKET_PART,
   SCIENCE_PACKS,
@@ -85,7 +87,14 @@ const FILTER_ITEMS = [
   'coal', 'stone', 'iron-ore', 'copper-ore', 'iron-plate', 'copper-plate', 'steel-plate', 'iron-gear', 'copper-cable', 'circuit',
   'crude-oil', 'petroleum', 'plastic', 'sulfur', 'solid-fuel', 'advanced-circuit', 'engine',
   'red-science', 'green-science', 'blue-science', 'lds', 'rocket-fuel', 'rcu',
+  'sulfuric-acid', 'processing-unit', 'purple-science', 'yellow-science', 'white-science', 'satellite', ...MODULE_ITEMS,
 ];
+
+/** "+20%" style percentage. */
+function pct(f: number): string {
+  const v = Math.round(f * 100);
+  return `${v >= 0 ? '+' : ''}${v}%`;
+}
 
 export interface HudActions {
   save(): void;
@@ -271,7 +280,7 @@ export class Hud {
       <h2>火箭发射成功！</h2>
       <p>你从一块石头开始，建起了能把火箭送上天的工厂。</p>
       <div class="stats"><span class="stat">⏱ ${minutes} 分钟</span><span class="stat">🏭 ${g.entities.size} 个建筑</span>
-        <span class="stat">📦 累计生产 ${fmt(total)} 个物品</span><span class="stat">🔬 ${g.researched.size}/${Object.keys(TECHS).length} 项研究</span></div>
+        <span class="stat">📦 累计生产 ${fmt(total)} 个物品</span><span class="stat">🔬 ${g.researched.size}/${Object.values(TECHS).filter((t) => !t.infinite).length} 项研究</span></div>
       <button class="wide" data-act="victory-close">继续建造</button></div>`;
     this.root.appendChild(el);
   }
@@ -802,6 +811,17 @@ export class Hud {
       case 'launch':
         if (e instanceof RocketSilo) g.launchRocket(e);
         break;
+      case 'silo-auto':
+        if (e instanceof RocketSilo) e.autoLaunch = !e.autoLaunch;
+        break;
+      case 'mod-insert': {
+        const err = e && data.item ? g.insertModule(e, data.item) : null;
+        if (err) this.toast(err);
+        break;
+      }
+      case 'mod-remove':
+        if (e && !g.removeModule(e, Number(data.i))) this.toast('背包已满');
+        break;
       case 'victory-close':
         document.querySelector('.victory')?.remove();
         return;
@@ -849,7 +869,7 @@ export class Hud {
     if (e instanceof Accumulator) values.acc = e.energy / ACCUMULATOR.capacity;
     if (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator) values.fuel = Math.min(1, e.burner.energy / 4e6);
     if (e?.net) values.power = e.net.satisfaction;
-    if (g.research) values.research = (g.researchUnits[g.research] ?? 0) / TECHS[g.research].count;
+    if (g.research) values.research = (g.researchUnits[g.research] ?? 0) / g.techCount(g.research);
     const gi = g.goalIndex();
     if (gi < GOALS.length) values.goal = g.goalProgress(GOALS[gi]);
     for (const bar of document.querySelectorAll<HTMLElement>('[data-bar]')) {
@@ -868,7 +888,7 @@ export class Hud {
       let count = '';
       if (cur.item) count = `${fmt(Math.min(g.produced[cur.item] ?? 0, cur.count!))}/${fmt(cur.count!)}`;
       else if (cur.launch) count = `${g.launches}/${cur.launch}`;
-      else if (cur.tech === '*') count = `${g.researched.size}/${Object.keys(TECHS).length}`;
+      else if (cur.tech === '*') count = `${g.researched.size}/${Object.values(TECHS).filter((t) => !t.infinite).length}`;
       else if (cur.tech) count = `${g.researchUnits[cur.tech] ?? 0}/${TECHS[cur.tech].count}`;
       goal = `<div class="goal"><div class="goal-text">🎯 ${gi + 1}/${GOALS.length} ${esc(cur.text)}
              <span class="dim">${count}</span></div>
@@ -1055,14 +1075,15 @@ export class Hud {
   }
 
   private renderResearch(g: Game): string {
+    const lv = (id: string) => (TECHS[id].infinite ? ` 第 ${g.techLevel(id) + 1} 级` : '');
     let cur = '<div class="dim">未选择研究。选择下方科技，然后建造研究中心并放入研究包。</div>';
     if (g.research) {
       const t = TECHS[g.research];
       const labs = [...g.entities.values()].filter((e) => e instanceof Lab);
       const working = labs.filter((e) => e.status === 'working').length;
-      cur = `<div class="tech cur"><b>${esc(t.name)}</b> <span class="dim">${g.researchUnits[t.id] ?? 0}/${t.count} · 每单位 ${packsHtml(t.packs)} · ${t.time}s</span>
+      cur = `<div class="tech cur"><b>${esc(t.name)}${lv(t.id)}</b> <span class="dim">${g.researchUnits[t.id] ?? 0}/${g.techCount(t.id)} · 每单位 ${packsHtml(t.packs)} · ${t.time}s</span>
         <div class="bar" data-bar="research"><i></i></div>
-        <div class="dim">研究中心 ${working}/${labs.length} 台工作中</div></div>`;
+        <div class="dim">研究中心 ${working}/${labs.length} 台工作中${t.infinite ? ' · 完成后自动继续下一级' : ''}</div></div>`;
     }
     let list = '';
     // Not-yet-done techs first (current, queued, available, locked), finished ones last.
@@ -1088,12 +1109,13 @@ export class Hud {
               : '🔒 需要先研究：' + t.prereq.filter((p) => !g.researched.has(p)).map((p) => TECHS[p].name).join('、') + '（点击连同前置一起排队）';
       const unlocks = t.unlocks.map((r) => icon(Object.keys(RECIPES[r].out)[0], 'tiny')).join('');
       list += `<button class="tech ${done ? 'done' : ''} ${t.id === g.research ? 'sel' : ''} ${qi >= 0 ? 'queued' : ''}" data-act="research" data-id="${t.id}" ${done ? 'disabled' : ''}>
-        <div><b>${esc(t.name)}</b> ${unlocks} <span class="dim">${state}</span></div>
-        <div class="dim">${esc(t.desc)}</div>
-        <div class="dim">${packsHtml(t.packs)} × ${t.count}${g.researchUnits[t.id] ? `（已完成 ${g.researchUnits[t.id]}）` : ''}</div></button>`;
+        <div><b>${esc(t.name)}${lv(t.id)}</b> ${unlocks} <span class="dim">${state}</span></div>
+        <div class="dim">${esc(t.desc)}${t.infinite && g.techLevel(t.id) ? `（已完成 ${g.techLevel(t.id)} 级）` : ''}</div>
+        <div class="dim">${packsHtml(t.packs)} × ${g.techCount(t.id)}${g.researchUnits[t.id] ? `（已完成 ${g.researchUnits[t.id]}）` : ''}</div></button>`;
     }
     const queue = g.researchQueue.length ? `<div class="dim">之后：${g.researchQueue.map((q) => TECHS[q].name).join(' → ')}</div>` : '';
-    return `${this.head('科技研究', `<span class="dim">已完成 ${g.researched.size}/${Object.keys(TECHS).length}</span>`)}${cur}${queue}
+    const finite = Object.values(TECHS).filter((t) => !t.infinite).length;
+    return `${this.head('科技研究', `<span class="dim">已完成 ${g.researched.size}/${finite}</span>`)}${cur}${queue}
       <div class="section">科技树</div><div class="techs">${list}</div>`;
   }
 
@@ -1124,9 +1146,39 @@ export class Hud {
         <li>📋 蓝图：框选一片建筑即可复制，拖动摆放、⟳ 旋转、✔ 放置成虚影，建造无人机会用背包物品自动建好。</li>
         <li>🛢 石油：原油井在出生点北方（紫色圆点），抽油机把原油按“桶”输出到传送带；炼油厂炼成石油气，化工厂做塑料、硫磺、固体燃料（不需要管道）。</li>
         <li>🚀 终局：研究火箭发射井，送入低密度结构、火箭燃料、火箭控制单元造出 20 个零件，然后点发射！</li>
+        <li>🧩 模块：组装机 2/3、电钻、电炉、化工厂、炼油厂、研究中心、抽油机、发射井有模块槽。速度模块加速但更耗电，节能模块省电，产能模块额外产出（只对中间产品有效）。</li>
+        <li>🛰 发射后：生产研究包（紫）、效能研究包（黄）解锁更强的模块；卫星随火箭发射会带回 1000 个太空研究包（白），用于无限研究“采矿产能”。</li>
         <li>⬆ 升级：选中高级建筑点/拖过低级同类即可原地替换（保留方向、配方和物品）；⬆ 工具框选一片区域，无人机会自动逐个升级。</li>
         <li>游戏自动保存；离开后回来会补算最多 10 分钟的产量。</li>
       </ul>`;
+  }
+
+  /** Module slots: tap a filled slot to take the module out, tap a backpack module to insert it. */
+  private renderModules(g: Game, e: Entity): string {
+    if (!e.moduleSlots) return '';
+    const recipe = e instanceof Assembler ? e.recipe : e instanceof Furnace ? e.active : null;
+    const prodOk = !(e instanceof Assembler || e instanceof Furnace) || !recipe || productivityAllowed(recipe);
+    const fx = e.effects(prodOk);
+    const parts = [`速度 ${pct(fx.speed - 1)}`, `耗电 ${pct(fx.energy - 1)}`];
+    if (fx.prod) parts.push(`产能 ${pct(fx.prod)}`);
+    let html = `<div class="section">模块槽 ${e.modules.length}/${e.moduleSlots}${e.modules.length ? ` · ${parts.join(' · ')}` : ''}</div><div class="slots">`;
+    for (let i = 0; i < e.moduleSlots; i++) {
+      const m = e.modules[i];
+      html += m
+        ? `<button class="slot" data-act="mod-remove" data-i="${i}">${icon(m)}<small>${esc(ITEMS[m].name)}</small></button>`
+        : '<button class="slot" disabled><span class="ico empty"></span><small>空槽</small></button>';
+    }
+    html += '</div>';
+    if (!prodOk && e.modules.some((m) => m.startsWith('productivity'))) {
+      html += '<div class="power warn">产能模块只对中间产品有效（不能用于建筑、模块、卫星），当前配方下不起作用</div>';
+    }
+    const have = MODULE_ITEMS.filter((m) => g.player.count(m) > 0);
+    if (e.modules.length < e.moduleSlots && have.length) {
+      html += '<div class="dim">点击背包里的模块插入：</div><div class="slots">';
+      for (const m of have) html += `<button class="slot" data-act="mod-insert" data-item="${m}">${icon(m)}<b>${g.player.count(m)}</b><small>${esc(ITEMS[m].name)}</small></button>`;
+      html += '</div>';
+    }
+    return html;
   }
 
   private renderPower(e: Entity): string {
@@ -1171,7 +1223,9 @@ export class Hud {
     if (e instanceof MiningDrill) {
       const [ox, oy] = e.outputTile();
       const target = g.entityAt(ox, oy);
-      body += `<div class="dim">开采范围 ${e.area}x${e.area} · 速度 ${(e.speed * (1 + g.miningBonus())).toFixed(2)}/秒 · 输出到前方：${target ? ENTITIES[target.type].name : '（空地，请放置传送带/箱子/熔炉）'}</div>`;
+      const fx = e.effects();
+      const prod = fx.prod + g.miningProductivity();
+      body += `<div class="dim">开采范围 ${e.area}x${e.area} · 速度 ${(e.speed * fx.speed * (1 + g.miningBonus())).toFixed(2)}/秒${prod > 0 ? ` · 产能 ${pct(prod)}` : ''} · 输出到前方：${target ? ENTITIES[target.type].name : '（空地，请放置传送带/箱子/熔炉）'}</div>`;
     } else if (e instanceof Assembler) {
       const r = e.recipe ? RECIPES[e.recipe] : null;
       if (r) {
@@ -1180,7 +1234,7 @@ export class Hud {
           .join('');
         const out = Object.keys(r.out)[0];
         body += `<div class="slots">${ins}<span class="arrow">→</span>${slot('产物', e.output.item ?? out, e.output.count, 'take')}</div>
-          <div class="label">进度 · 制造速度 ${e.speed}</div><div class="bar" data-bar="ent"><i></i></div>`;
+          <div class="label">进度 · 制造速度 ${+(e.speed * e.effects(productivityAllowed(e.recipe)).speed).toFixed(3)}</div><div class="bar" data-bar="ent"><i></i></div>`;
       }
       body += `<div class="section">选择配方</div><div class="slots">`;
       for (const rc of Object.values(RECIPES)) {
@@ -1193,18 +1247,27 @@ export class Hud {
       body += `<div class="label">火箭零件 ${e.parts}/${BALANCE.rocketParts}（每个零件需要 ${packsHtml(ROCKET_PART)}）</div>
         <div class="bar" data-bar="silo"><i></i></div><div class="slots">`;
       for (const id of Object.keys(ROCKET_PART)) body += slot(ITEMS[id].name, id, e.inputs[id] ?? 0);
+      body += slot('卫星', e.satellite ? 'satellite' : null, 1);
+      body += slot('太空研究包', e.output.item, e.output.count, 'take');
       body += '</div><div class="label">当前零件进度</div><div class="bar" data-bar="ent"><i></i></div>';
       body += e.launchTicks > 0
         ? '<div class="launch-msg">🚀 发射中……</div>'
-        : `<button class="launch ${e.ready ? '' : 'off'}" data-act="launch" ${e.ready ? '' : 'disabled'}>🚀 发射火箭${e.ready ? '' : `（还差 ${BALANCE.rocketParts - e.parts} 个零件）`}</button>`;
+        : `<button class="launch ${e.ready ? '' : 'off'}" data-act="launch" ${e.ready ? '' : 'disabled'}>🚀 发射火箭${e.satellite ? '（载卫星）' : ''}${e.ready ? '' : `（还差 ${BALANCE.rocketParts - e.parts} 个零件）`}</button>`;
+      if (g.isUnlocked('satellite')) {
+        body += `<div class="row"><button class="wide ${e.autoLaunch ? 'on' : ''}" data-act="silo-auto">${e.autoLaunch ? '✅' : '⬜'} 装好卫星后自动发射</button></div>
+          <div class="dim">卫星可用机械臂送入；带回的 1000 个太空研究包可用机械臂取出，送去研究中心。</div>`;
+      }
       if (g.launches) body += `<div class="dim">已发射 ${g.launches} 枚火箭</div>`;
     } else if (e instanceof Lab) {
       body += '<div class="slots">';
-      for (const p of SCIENCE_PACKS) body += slot(ITEMS[p].name, p, e.packs[p] ?? 0);
+      for (const p of SCIENCE_PACKS) {
+        const known = g.isUnlocked(p === 'white-science' ? 'satellite' : p) || e.packs[p];
+        if (known) body += slot(ITEMS[p].name, p, e.packs[p] ?? 0);
+      }
       body += '</div>';
       const t = g.research ? TECHS[g.research] : null;
       body += t
-        ? `<div class="label">正在研究：${esc(t.name)}（${g.researchUnits[t.id] ?? 0}/${t.count}）· 本单位进度</div><div class="bar" data-bar="ent"><i></i></div>`
+        ? `<div class="label">正在研究：${esc(t.name)}（${g.researchUnits[t.id] ?? 0}/${g.techCount(t.id)}）· 本单位进度</div><div class="bar" data-bar="ent"><i></i></div>`
         : `<div class="power warn">未选择研究 <button class="mini" data-act="open-research">打开研究面板</button></div>`;
     } else if (e instanceof Chest) {
       body += '<div class="slots">';
@@ -1244,6 +1307,7 @@ export class Hud {
         <div class="bar" data-bar="acc"><i></i></div>
         <div class="dim">有多余电力时充电（最大 ${watts(ACCUMULATOR.rate)}），电力不足时放电。</div>`;
     }
+    body += this.renderModules(g, e);
     body += this.renderPower(e);
 
     const accept = g.player.entries().filter(([id]) => e.canAccept(id));

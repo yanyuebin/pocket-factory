@@ -1,8 +1,8 @@
 import { canFastReplace, ENTITIES, TECHS } from './data';
 import type { Blueprint, BpEntity } from './blueprint';
 import type { ProductionStats } from './stats';
-import type { Dir, EntityType } from './data';
-import { createEntity, RocketSilo } from './entities';
+import type { EntityType } from './data';
+import { restoreEntity, RocketSilo } from './entities';
 import { Game } from './game';
 import type { CraftJob, ManualMine } from './game';
 
@@ -23,6 +23,7 @@ export interface SaveData {
   mined: [string, number][];
   researched?: string[];
   researchUnits?: Record<string, number>;
+  techLevels?: Record<string, number>;
   research?: string | null;
   researchQueue?: string[];
   stats?: ReturnType<ProductionStats['serialize']>;
@@ -49,6 +50,7 @@ export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
     mined: [...g.world.modified.entries()],
     researched: [...g.researched],
     researchUnits: g.researchUnits,
+    techLevels: g.techLevels,
     research: g.research,
     researchQueue: g.researchQueue,
     stats: g.stats.serialize(),
@@ -73,15 +75,14 @@ export function deserialize(data: SaveData): Game {
   for (const t of data.researched ?? []) if (TECHS[t]) g.completeResearch(t);
   g.events.length = 0;
   g.researchUnits = { ...(data.researchUnits ?? {}) };
+  for (const [id, lv] of Object.entries(data.techLevels ?? {})) if (TECHS[id]?.infinite && lv > 0) g.techLevels[id] = lv;
   g.research = data.research && g.techAvailable(data.research) ? data.research : null;
   g.researchQueue = (data.researchQueue ?? []).filter((t) => TECHS[t] && !g.researched.has(t));
   g.stats.load(data.stats);
   for (const raw of data.entities ?? []) {
-    const d = raw as { id: number; type: EntityType; x: number; y: number; dir: Dir };
+    const d = raw as { type: EntityType };
     if (!ENTITIES[d.type]) continue;
-    const e = createEntity(d.type, d.id, d.x, d.y, d.dir);
-    e.load(raw as Record<string, unknown>);
-    g.addEntity(e);
+    g.addEntity(restoreEntity(raw as Record<string, unknown>));
   }
   g.nextId = Math.max(g.nextId, data.nextId ?? 1);
   for (const gh of data.ghosts ?? []) if (ENTITIES[gh.type]) g.placeGhost(gh);

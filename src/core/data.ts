@@ -117,6 +117,21 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'lds', name: '低密度结构', short: '低', color: '#b09a6a', stack: 10, shape: 'part' },
   { id: 'rocket-fuel', name: '火箭燃料', short: '燃', color: '#d8702a', stack: 10, shape: 'part', fuel: 100e6 },
   { id: 'rcu', name: '火箭控制单元', short: '控', color: '#2ab0a0', stack: 10, shape: 'part' },
+  { id: 'sulfuric-acid', name: '硫酸', short: '酸', color: '#c8d83a', stack: 100, shape: 'fluid' },
+  { id: 'processing-unit', name: '处理器', short: '处', color: '#3a5ad8', stack: 100, shape: 'part' },
+  { id: 'speed-module', name: '速度模块', short: '速1', color: '#4a8ae0', stack: 50, shape: 'part' },
+  { id: 'speed-module-2', name: '速度模块 2', short: '速2', color: '#3a70d0', stack: 50, shape: 'part' },
+  { id: 'speed-module-3', name: '速度模块 3', short: '速3', color: '#2a56c0', stack: 50, shape: 'part' },
+  { id: 'efficiency-module', name: '节能模块', short: '节1', color: '#5ac05a', stack: 50, shape: 'part' },
+  { id: 'efficiency-module-2', name: '节能模块 2', short: '节2', color: '#40a840', stack: 50, shape: 'part' },
+  { id: 'efficiency-module-3', name: '节能模块 3', short: '节3', color: '#2a902a', stack: 50, shape: 'part' },
+  { id: 'productivity-module', name: '产能模块', short: '产1', color: '#e08a3a', stack: 50, shape: 'part' },
+  { id: 'productivity-module-2', name: '产能模块 2', short: '产2', color: '#d0702a', stack: 50, shape: 'part' },
+  { id: 'productivity-module-3', name: '产能模块 3', short: '产3', color: '#c0561a', stack: 50, shape: 'part' },
+  { id: 'purple-science', name: '生产研究包', short: '紫', color: '#a04ad0', stack: 200, shape: 'part' },
+  { id: 'yellow-science', name: '效能研究包', short: '黄', color: '#e8c83a', stack: 200, shape: 'part' },
+  { id: 'white-science', name: '太空研究包', short: '白', color: '#f0f0f4', stack: 2000, shape: 'part' },
+  { id: 'satellite', name: '卫星', short: '星', color: '#b8c8d8', stack: 1, shape: 'part' },
   { id: 'belt', name: '传送带', short: '带', color: '#e6c13a', stack: 100, shape: 'building', place: 'belt' },
   { id: 'fast-belt', name: '高速传送带', short: '红带', color: '#d0493a', stack: 100, shape: 'building', place: 'fast-belt' },
   { id: 'express-belt', name: '极速传送带', short: '蓝带', color: '#3a86d8', stack: 100, shape: 'building', place: 'express-belt' },
@@ -322,6 +337,21 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('rocket-fuel', '火箭燃料', 'craft', 15, { 'solid-fuel': 5 }, { 'rocket-fuel': 1 }),
     R('rcu', '火箭控制单元', 'craft', 15, { 'advanced-circuit': 1, circuit: 2 }, { rcu: 1 }),
     R('rocket-silo', '火箭发射井', 'craft', 30, { 'steel-plate': 50, 'advanced-circuit': 20, engine: 20, 'stone-brick': 50, 'iron-gear': 50 }, { 'rocket-silo': 1 }),
+    // ---- Post-launch: modules, production/utility science, satellite
+    R('sulfuric-acid', '硫酸', 'chem', 1, { sulfur: 5, 'iron-plate': 1 }, { 'sulfuric-acid': 10 }),
+    R('processing-unit', '处理器', 'craft', 10, { circuit: 20, 'advanced-circuit': 2, 'sulfuric-acid': 1 }, { 'processing-unit': 1 }),
+    R('speed-module', '速度模块', 'craft', 15, { circuit: 5, 'advanced-circuit': 5 }, { 'speed-module': 1 }),
+    R('efficiency-module', '节能模块', 'craft', 15, { circuit: 5, 'advanced-circuit': 5 }, { 'efficiency-module': 1 }),
+    R('productivity-module', '产能模块', 'craft', 15, { circuit: 5, 'advanced-circuit': 5 }, { 'productivity-module': 1 }),
+    R('speed-module-2', '速度模块 2', 'craft', 30, { 'speed-module': 4, 'advanced-circuit': 5, 'processing-unit': 5 }, { 'speed-module-2': 1 }),
+    R('efficiency-module-2', '节能模块 2', 'craft', 30, { 'efficiency-module': 4, 'advanced-circuit': 5, 'processing-unit': 5 }, { 'efficiency-module-2': 1 }),
+    R('productivity-module-2', '产能模块 2', 'craft', 30, { 'productivity-module': 4, 'advanced-circuit': 5, 'processing-unit': 5 }, { 'productivity-module-2': 1 }),
+    R('speed-module-3', '速度模块 3', 'craft', 60, { 'speed-module-2': 5, 'advanced-circuit': 5, 'processing-unit': 5 }, { 'speed-module-3': 1 }),
+    R('efficiency-module-3', '节能模块 3', 'craft', 60, { 'efficiency-module-2': 5, 'advanced-circuit': 5, 'processing-unit': 5 }, { 'efficiency-module-3': 1 }),
+    R('productivity-module-3', '产能模块 3', 'craft', 60, { 'productivity-module-2': 5, 'advanced-circuit': 5, 'processing-unit': 5 }, { 'productivity-module-3': 1 }),
+    R('purple-science', '生产研究包', 'craft', 21, { 'electric-furnace': 1, 'productivity-module': 1, 'steel-plate': 10, stone: 10 }, { 'purple-science': 3 }),
+    R('yellow-science', '效能研究包', 'craft', 21, { lds: 3, 'processing-unit': 2, engine: 2 }, { 'yellow-science': 3 }),
+    R('satellite', '卫星', 'craft', 5, { lds: 25, 'solar-panel': 25, accumulator: 25, 'processing-unit': 25, 'rocket-fuel': 25 }, { satellite: 1 }),
   ].map((r) => [r.id, r]),
 );
 
@@ -344,7 +374,7 @@ export const HAND_RECIPE_FOR: Record<string, Recipe> = Object.fromEntries(
   CRAFT_RECIPES.map((r) => [Object.keys(r.out)[0], r]),
 );
 
-export const SCIENCE_PACKS: readonly string[] = ['red-science', 'green-science', 'blue-science'];
+export const SCIENCE_PACKS: readonly string[] = ['red-science', 'green-science', 'blue-science', 'purple-science', 'yellow-science', 'white-science'];
 
 export interface Tech {
   id: string;
@@ -352,13 +382,17 @@ export interface Tech {
   desc: string;
   /** Science packs consumed per research unit. */
   packs: Record<string, number>;
-  /** Number of units. */
+  /** Number of units (for infinite techs: units of level 1; level N costs count × N). */
   count: number;
   /** Seconds per unit at lab speed 1. */
   time: number;
   prereq: string[];
   unlocks: string[];
   miningBonus?: number;
+  /** Infinite tech: can be researched again and again, each level costing more. */
+  infinite?: boolean;
+  /** Mining productivity added per level (extra ore without depleting the patch). */
+  miningProductivity?: number;
 }
 
 export const TECHS: Record<string, Tech> = Object.fromEntries(
@@ -387,6 +421,14 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
       { id: 'electric-energy-distribution-1', name: '电力输送 1', desc: '解锁中型电线杆（覆盖 7x7，连线 9 格）和大型电线杆（连线 30 格）', packs: { 'red-science': 1, 'green-science': 1 }, count: 120, time: 15, prereq: ['logistic-science', 'steel-processing'], unlocks: ['medium-pole', 'big-pole'] },
       { id: 'accumulators', name: '蓄电池', desc: '解锁蓄电池（储存 5MJ，白天充电晚上放电）', packs: { 'red-science': 1, 'green-science': 1 }, count: 150, time: 15, prereq: ['solar-energy', 'oil-processing'], unlocks: ['accumulator'] },
       { id: 'electric-energy-distribution-2', name: '电力输送 2', desc: '解锁广域配电站（覆盖 18x18，连线 18 格）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['electric-energy-distribution-1', 'chemical-science'], unlocks: ['substation'] },
+      { id: 'modules', name: '模块', desc: '解锁速度/节能/产能模块 1。模块插进组装机 2/3、电钻、电炉、化工厂等机器的模块槽：速度模块加速但更耗电，节能模块省电，产能模块额外产出（仅中间产品）', packs: { 'red-science': 1, 'green-science': 1 }, count: 100, time: 30, prereq: ['advanced-electronics'], unlocks: ['speed-module', 'efficiency-module', 'productivity-module'] },
+      { id: 'advanced-electronics-2', name: '处理器', desc: '解锁硫酸（化工厂：硫磺 + 铁板）和处理器（蓝色电路）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 150, time: 20, prereq: ['chemical-science'], unlocks: ['sulfuric-acid', 'processing-unit'] },
+      { id: 'production-science', name: '生产研究包', desc: '解锁生产研究包（电炉 + 产能模块 + 钢材 + 石头）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['modules', 'advanced-material-processing-2'], unlocks: ['purple-science'] },
+      { id: 'utility-science', name: '效能研究包', desc: '解锁效能研究包（低密度结构 + 处理器 + 发动机）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['advanced-electronics-2', 'rocket-silo'], unlocks: ['yellow-science'] },
+      { id: 'modules-2', name: '模块 2', desc: '解锁速度/节能/产能模块 2', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1 }, count: 150, time: 30, prereq: ['production-science', 'advanced-electronics-2'], unlocks: ['speed-module-2', 'efficiency-module-2', 'productivity-module-2'] },
+      { id: 'modules-3', name: '模块 3', desc: '解锁速度/节能/产能模块 3', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1 }, count: 200, time: 30, prereq: ['modules-2', 'utility-science'], unlocks: ['speed-module-3', 'efficiency-module-3', 'productivity-module-3'] },
+      { id: 'space-science', name: '太空研究', desc: '解锁卫星。把卫星放进火箭发射井一起发射，会带回 1000 个太空研究包', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1 }, count: 200, time: 30, prereq: ['utility-science', 'production-science', 'accumulators'], unlocks: ['satellite'] },
+      { id: 'mining-productivity-inf', name: '采矿产能（无限）', desc: '每级让所有采矿机和抽油机额外产出 +10%（不消耗矿藏）。可无限研究，每级成本递增', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1, 'white-science': 1 }, count: 100, time: 60, prereq: ['space-science', 'mining-productivity-2'], unlocks: [], infinite: true, miningProductivity: 0.1 },
     ] as Tech[]
   ).map((t) => [t.id, t]),
 );
@@ -507,6 +549,50 @@ export const ASSEMBLER_SPECS: Record<string, { speed: number; power: number; cat
   'chemical-plant': { speed: 1, power: 200e3, category: 'chem' },
 };
 
+/** Module effects as fractions: speed/energy are relative changes, prod is extra output. */
+export interface ModuleEffect {
+  speed: number;
+  energy: number;
+  prod: number;
+}
+
+export const MODULES: Record<string, ModuleEffect> = {
+  'speed-module': { speed: 0.2, energy: 0.5, prod: 0 },
+  'speed-module-2': { speed: 0.3, energy: 0.6, prod: 0 },
+  'speed-module-3': { speed: 0.5, energy: 0.7, prod: 0 },
+  'efficiency-module': { speed: 0, energy: -0.3, prod: 0 },
+  'efficiency-module-2': { speed: 0, energy: -0.4, prod: 0 },
+  'efficiency-module-3': { speed: 0, energy: -0.5, prod: 0 },
+  'productivity-module': { speed: -0.05, energy: 0.4, prod: 0.04 },
+  'productivity-module-2': { speed: -0.1, energy: 0.6, prod: 0.06 },
+  'productivity-module-3': { speed: -0.15, energy: 0.8, prod: 0.1 },
+};
+export const MODULE_ITEMS: readonly string[] = Object.keys(MODULES);
+
+/** Module slots per building (others have none). */
+export const MODULE_SLOTS: Partial<Record<EntityType, number>> = {
+  'assembler-2': 2,
+  'assembler-3': 4,
+  'electric-drill': 3,
+  'electric-furnace': 2,
+  refinery: 3,
+  'chemical-plant': 3,
+  lab: 2,
+  pumpjack: 2,
+  'rocket-silo': 4,
+};
+
+/** Productivity modules only work on intermediate products (not buildings, modules or the satellite). */
+export function productivityAllowed(recipeId: string | null): boolean {
+  const r = recipeId ? RECIPES[recipeId] : undefined;
+  if (!r) return false;
+  const out = Object.keys(r.out)[0];
+  return ITEMS[out]?.shape !== 'building' && !MODULES[out] && out !== 'satellite';
+}
+
+/** Space science packs returned by a rocket launched with a satellite. */
+export const SATELLITE_PACKS = 1000;
+
 export interface Goal {
   text: string;
   /** Produce `count` of `item` in total, finish research `tech` ('*' = all research), or launch rockets. */
@@ -537,5 +623,9 @@ export const GOALS: Goal[] = [
   { item: 'blue-science', count: 50, text: '生产 50 个化工研究包' },
   { tech: 'rocket-silo', text: '完成研究：火箭发射井' },
   { launch: 1, text: '建造火箭并发射！（通关）' },
-  { tech: '*', text: '完成全部研究' },
+  { item: 'productivity-module', count: 1, text: '制造 1 个产能模块，插进机器的模块槽试试' },
+  { item: 'purple-science', count: 50, text: '生产 50 个生产研究包' },
+  { item: 'yellow-science', count: 50, text: '生产 50 个效能研究包' },
+  { item: 'white-science', count: 1000, text: '发射载有卫星的火箭，带回太空研究包' },
+  { tech: '*', text: '完成全部研究（无限研究除外）' },
 ];

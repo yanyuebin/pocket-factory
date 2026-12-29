@@ -1,4 +1,4 @@
-import { ENTITIES } from './data';
+import { ENTITIES, MODULE_SLOTS, MODULES } from './data';
 import type { Dir, EntityType } from './data';
 import { Assembler, Chest, Entity, Inserter, Splitter, Underground } from './entities';
 
@@ -12,6 +12,7 @@ export interface BpEntity {
   recipe?: string | null;
   filter?: string | null;
   limit?: number | null;
+  modules?: string[];
 }
 
 export interface Blueprint {
@@ -28,6 +29,7 @@ export function captureEntity(e: Entity): BpEntity {
   if (e instanceof Assembler && e.recipe) b.recipe = e.recipe;
   if ((e instanceof Splitter || e instanceof Inserter) && e.filter) b.filter = e.filter;
   if (e instanceof Chest && e.limit !== null) b.limit = e.limit;
+  if (e.modules.length) b.modules = [...e.modules];
   return b;
 }
 
@@ -68,7 +70,10 @@ export function rotateBlueprint(bp: Blueprint): Blueprint {
 /** Item counts needed to build a list of blueprint entities. */
 export function bpCost(entities: BpEntity[]): Record<string, number> {
   const bag: Record<string, number> = {};
-  for (const e of entities) bag[e.type] = (bag[e.type] ?? 0) + 1;
+  for (const e of entities) {
+    bag[e.type] = (bag[e.type] ?? 0) + 1;
+    for (const m of e.modules ?? []) bag[m] = (bag[m] ?? 0) + 1;
+  }
   return bag;
 }
 
@@ -115,6 +120,10 @@ export function decodeBlueprint(text: string, id: number): Blueprint | null {
     if (typeof e.recipe === 'string') b.recipe = e.recipe;
     if (typeof e.filter === 'string') b.filter = e.filter;
     if (typeof e.limit === 'number') b.limit = e.limit;
+    if (Array.isArray(e.modules)) {
+      const mods = (e.modules as unknown[]).filter((m): m is string => typeof m === 'string' && !!MODULES[m]).slice(0, MODULE_SLOTS[type] ?? 0);
+      if (mods.length) b.modules = mods;
+    }
     entities.push(b);
   }
   // Normalise so the bounding box starts at (0, 0).

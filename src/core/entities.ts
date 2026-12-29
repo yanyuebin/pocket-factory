@@ -10,15 +10,19 @@ import {
   FURNACE_SPECS,
   INSERTER_SPECS,
   ITEMS,
+  MODULE_SLOTS,
+  MODULES,
+  productivityAllowed,
   RECIPES,
   ROCKET_PART,
+  SATELLITE_PACKS,
   SCIENCE_PACKS,
   SMELT_BY_INPUT,
   TECHS,
   TPS,
   UNDERGROUND_TIER,
 } from './data';
-import type { Dir, EntityType, InserterSpec, Recipe, Tech } from './data';
+import type { Dir, EntityType, InserterSpec, ModuleEffect, Recipe, Tech } from './data';
 import { Inventory } from './inventory';
 import type { PowerNet } from './power';
 import type { World } from './world';
@@ -38,6 +42,10 @@ export interface Sim {
   isResearched(tech: string): boolean;
   addResearchUnit(tech: string): void;
   miningBonus(): number;
+  /** Extra output fraction for drills from research. */
+  miningProductivity(): number;
+  /** Launch a finished rocket (used by silos set to auto-launch). */
+  launchRocket(silo: RocketSilo): boolean;
 }
 
 export type Status =
@@ -84,6 +92,11 @@ export abstract class Entity {
   net: PowerNet | null = null;
   /** Owning simulation (assigned when added to a game; not serialized). */
   sim: Sim | null = null;
+  /** Inserted module items (length ≤ moduleSlots). */
+  modules: string[] = [];
+  /** Accumulated productivity bonus; a whole unit becomes one extra craft. */
+  bonus = 0;
+  private fx: [ModuleEffect | null, ModuleEffect | null] = [null, null];
 
   constructor(
     public id: number,
@@ -94,6 +107,47 @@ export abstract class Entity {
 
   get size(): number {
     return ENTITIES[this.type].size;
+  }
+
+  get moduleSlots(): number {
+    return MODULE_SLOTS[this.type] ?? 0;
+  }
+
+  setModules(list: string[]) {
+    this.modules = list.filter((m) => MODULES[m]).slice(0, this.moduleSlots);
+    this.fx = [null, null];
+  }
+
+  /**
+   * Combined module effects as multipliers (speed, energy) and extra output (prod).
+   * With `allowProd` false, productivity modules are ignored entirely (recipe not eligible).
+   */
+  effects(allowProd = true): ModuleEffect {
+    const k = allowProd ? 1 : 0;
+    const hit = this.fx[k];
+    if (hit) return hit;
+    let speed = 0;
+    let energy = 0;
+    let prod = 0;
+    for (const m of this.modules) {
+      const e = MODULES[m];
+      if (!e || (!allowProd && e.prod > 0)) continue;
+      speed += e.speed;
+      energy += e.energy;
+      prod += e.prod;
+    }
+    // Like Factorio: speed and energy can't drop below 20%.
+    return (this.fx[k] = { speed: Math.max(0.2, 1 + speed), energy: Math.max(0.2, 1 + energy), prod });
+  }
+
+  /** Add productivity progress; returns how many bonus crafts are now due (and keeps the remainder). */
+  protected addBonus(prod: number): number {
+    if (prod <= 0) return 0;
+    this.bonus += prod;
+    // Small epsilon so e.g. 0.4 × 5 doesn't fall short of 2 through float drift.
+    const n = Math.floor(this.bonus + 1e-9);
+    this.bonus = Math.max(0, this.bonus - n);
+    return n;
   }
 
   update(_sim: Sim): void {}
@@ -113,7 +167,10 @@ export abstract class Entity {
     return {};
   }
   serialize(): Record<string, unknown> {
-    return { id: this.id, type: this.type, x: this.x, y: this.y, dir: this.dir };
+    const d: Record<string, unknown> = { id: this.id, type: this.type, x: this.x, y: this.y, dir: this.dir };
+    if (this.modules.length) d.modules = this.modules;
+    if (this.bonus) d.bonus = this.bonus;
+    return d;
   }
   load(_data: Record<string, any>): void {}
 
@@ -743,6 +800,8 @@ export class SteelChest extends Chest {
 export abstract class MiningDrill extends Entity {
   progress = 0;
   out: string | null = null;
+  /** Extra copies of `out` still to deliver (from productivity). */
+  extra = 0;
   protected cursor = 0;
 
   /** Items per second at full power. */
@@ -793,20 +852,24 @@ export abstract class MiningDrill extends Entity {
     return null;
   }
 
-  private tryOutput(sim: Sim): boolean {
-    if (!this.out) return true;
+  /** Push the pending output into the tile in front: 'done', 'moved' (bonus copies still pending) or 'blocked'. */
+  private tryOutput(sim: Sim): 'done' | 'moved' | 'blocked' {
+    if (!this.out) return 'done';
     const [ox, oy] = this.outputTile();
     const target = sim.entityAt(ox, oy);
-    if (target && target !== this && target.insert(this.out, this)) {
-      this.out = null;
-      return true;
+    if (!target || target === this || !target.insert(this.out, this)) return 'blocked';
+    if (this.extra > 0) {
+      this.extra--;
+      return 'moved';
     }
-    return false;
+    this.out = null;
+    return 'done';
   }
 
   override update(sim: Sim) {
-    if (!this.tryOutput(sim)) {
-      this.status = 'blocked';
+    const o = this.tryOutput(sim);
+    if (o !== 'done') {
+      this.status = o === 'blocked' ? 'blocked' : 'working';
       return;
     }
     const tile = this.findTile(sim);
@@ -817,14 +880,16 @@ export abstract class MiningDrill extends Entity {
     const e = this.energy();
     if (e <= 0) return;
     this.status = 'working';
-    this.progress += (this.speed * (1 + sim.miningBonus()) * e) / TPS;
+    const fx = this.effects();
+    this.progress += (this.speed * fx.speed * (1 + sim.miningBonus()) * e) / TPS;
     if (this.progress >= 1) {
       this.progress -= 1;
       const item = sim.world.mine(tile[0], tile[1]);
       this.cursor = (this.cursor + 1) % (this.area * this.area);
       if (item) {
         this.out = item;
-        sim.recordProduced(item);
+        this.extra = this.addBonus(fx.prod + sim.miningProductivity());
+        sim.recordProduced(item, 1 + this.extra);
         this.tryOutput(sim);
       }
     }
@@ -832,15 +897,16 @@ export abstract class MiningDrill extends Entity {
 
   override contents() {
     const bag: Record<string, number> = {};
-    addTo(bag, this.out, 1);
+    addTo(bag, this.out, 1 + this.extra);
     return bag;
   }
   override serialize() {
-    return { ...super.serialize(), progress: this.progress, out: this.out, cursor: this.cursor };
+    return { ...super.serialize(), progress: this.progress, out: this.out, extra: this.extra, cursor: this.cursor };
   }
   override load(d: Record<string, any>) {
     this.progress = d.progress ?? 0;
     this.out = d.out ?? null;
+    this.extra = d.out ? (d.extra ?? 0) : 0;
     this.cursor = d.cursor ?? 0;
   }
 }
@@ -884,7 +950,7 @@ export class ElectricDrill extends MiningDrill {
     return BALANCE.electricDrillSpeed;
   }
   protected energy() {
-    return this.drawPower(BALANCE.electricDrillPower);
+    return this.drawPower(BALANCE.electricDrillPower * this.effects().energy);
   }
 }
 
@@ -896,7 +962,7 @@ export class Pumpjack extends MiningDrill {
     return BALANCE.pumpjackSpeed;
   }
   protected energy() {
-    return this.drawPower(BALANCE.pumpjackPower);
+    return this.drawPower(BALANCE.pumpjackPower * this.effects().energy);
   }
 }
 
@@ -968,23 +1034,25 @@ export class Furnace extends Entity {
       this.progress = 0;
     }
     let s = 1;
+    const fx = this.effects(productivityAllowed(this.active));
     if (this.usesFuel) {
       if (!this.burner.burn(this.spec.power, sim)) {
         this.status = 'no-fuel';
         return;
       }
     } else {
-      s = this.drawPower(this.spec.power);
+      s = this.drawPower(this.spec.power * fx.energy);
       if (s <= 0) return;
     }
     this.status = 'working';
     const r = RECIPES[this.active];
-    this.progress += (this.spec.speed * s) / (TPS * r.time);
+    this.progress += (this.spec.speed * fx.speed * s) / (TPS * r.time);
     if (this.progress >= 1) {
       const [outId, outN] = Object.entries(r.out)[0];
+      const n = outN * (1 + this.addBonus(fx.prod));
       this.output.item = outId;
-      this.output.count += outN;
-      sim.recordProduced(outId, outN);
+      this.output.count += n;
+      sim.recordProduced(outId, n);
       this.active = null;
       this.progress = 0;
     }
@@ -1093,14 +1161,17 @@ export class Assembler extends Entity {
       this.active = true;
       this.progress = 0;
     }
-    const s = this.drawPower(this.power);
+    const fx = this.effects(productivityAllowed(this.recipe));
+    const s = this.drawPower(this.power * fx.energy);
     if (s <= 0) return;
     this.status = 'working';
-    this.progress += (this.speed * s) / (TPS * r.time);
+    this.progress += (this.speed * fx.speed * s) / (TPS * r.time);
     if (this.progress >= 1) {
+      // Productivity bonus crafts may briefly exceed one stack in the output slot.
+      const n = outN * (1 + this.addBonus(fx.prod));
       this.output.item = outId;
-      this.output.count += outN;
-      sim.recordProduced(outId, outN);
+      this.output.count += n;
+      sim.recordProduced(outId, n);
       this.active = false;
       this.progress = 0;
     }
@@ -1167,26 +1238,55 @@ export class RocketSilo extends Entity {
   active = false;
   /** Remaining ticks of the launch animation. */
   launchTicks = 0;
+  /** Payload loaded into the rocket. */
+  satellite = false;
+  /** Space science packs brought back by satellites (taken by inserters or the player). */
+  output: Slot = { item: null, count: 0 };
+  /** Launch automatically when the rocket is complete and a satellite is loaded. */
+  autoLaunch = false;
 
   get ready(): boolean {
     return this.parts >= BALANCE.rocketParts;
   }
 
+  /** Room in the output slot for the packs a satellite returns. */
+  get canReturnPacks(): boolean {
+    return this.output.count + SATELLITE_PACKS <= stackOf('white-science');
+  }
+
   override canAccept(item: string) {
+    if (item === 'satellite') return !this.satellite;
     return !!ROCKET_PART[item] && (this.inputs[item] ?? 0) < ROCKET_PART[item] * 4;
   }
 
   override insert(item: string) {
     if (!this.canAccept(item)) return false;
-    this.inputs[item] = (this.inputs[item] ?? 0) + 1;
+    if (item === 'satellite') this.satellite = true;
+    else this.inputs[item] = (this.inputs[item] ?? 0) + 1;
     return true;
   }
 
-  /** Start a launch. Returns false unless the rocket is complete. */
-  launch(): boolean {
+  override takeOutput(filter: (item: string) => boolean) {
+    const o = this.output;
+    if (!o.item || o.count <= 0 || !filter(o.item)) return null;
+    const item = o.item;
+    if (--o.count === 0) o.item = null;
+    return item;
+  }
+
+  /** Start a launch. Returns false unless the rocket is complete (and there is room for returned packs). */
+  launch(sim?: Sim | null): boolean {
     if (!this.ready || this.launchTicks > 0) return false;
+    if (this.satellite && !this.canReturnPacks) return false;
     this.parts = 0;
     this.launchTicks = BALANCE.launchTicks;
+    if (this.satellite) {
+      this.satellite = false;
+      this.output.item = 'white-science';
+      this.output.count += SATELLITE_PACKS;
+      sim?.recordConsumed('satellite', 1);
+      sim?.recordProduced('white-science', SATELLITE_PACKS);
+    }
     return true;
   }
 
@@ -1197,6 +1297,7 @@ export class RocketSilo extends Entity {
       return;
     }
     if (this.ready) {
+      if (this.autoLaunch && this.satellite && this.canReturnPacks && sim.launchRocket(this)) return;
       this.status = 'rocket-ready';
       return;
     }
@@ -1212,15 +1313,17 @@ export class RocketSilo extends Entity {
       this.active = true;
       this.progress = 0;
     }
-    const s = this.drawPower(BALANCE.siloPower);
+    const fx = this.effects();
+    const s = this.drawPower(BALANCE.siloPower * fx.energy);
     if (s <= 0) return;
     this.status = 'working';
-    this.progress += s / (TPS * BALANCE.rocketPartTime);
+    this.progress += (s * fx.speed) / (TPS * BALANCE.rocketPartTime);
     if (this.progress >= 1) {
-      this.parts++;
+      const n = Math.min(1 + this.addBonus(fx.prod), BALANCE.rocketParts - this.parts);
+      this.parts += n;
       this.active = false;
       this.progress = 0;
-      sim.recordProduced('rocket-part');
+      sim.recordProduced('rocket-part', n);
     }
   }
 
@@ -1228,10 +1331,22 @@ export class RocketSilo extends Entity {
     const bag: Record<string, number> = {};
     for (const [id, n] of Object.entries(this.inputs)) addTo(bag, id, n);
     if (this.active) for (const [id, n] of Object.entries(ROCKET_PART)) addTo(bag, id, n);
+    if (this.satellite) addTo(bag, 'satellite', 1);
+    addTo(bag, this.output.item, this.output.count);
     return bag;
   }
   override serialize() {
-    return { ...super.serialize(), inputs: this.inputs, parts: this.parts, progress: this.progress, active: this.active, launchTicks: this.launchTicks };
+    return {
+      ...super.serialize(),
+      inputs: this.inputs,
+      parts: this.parts,
+      progress: this.progress,
+      active: this.active,
+      launchTicks: this.launchTicks,
+      satellite: this.satellite,
+      output: this.output,
+      autoLaunch: this.autoLaunch,
+    };
   }
   override load(d: Record<string, any>) {
     this.inputs = d.inputs ?? {};
@@ -1239,6 +1354,9 @@ export class RocketSilo extends Entity {
     this.progress = d.progress ?? 0;
     this.active = d.active ?? false;
     this.launchTicks = d.launchTicks ?? 0;
+    this.satellite = !!d.satellite;
+    this.output = d.output ?? { item: null, count: 0 };
+    this.autoLaunch = !!d.autoLaunch;
   }
 }
 
@@ -1387,14 +1505,17 @@ export class Lab extends Entity {
       this.active = tech.id;
       this.progress = 0;
     }
-    const s = this.drawPower(BALANCE.labPower);
+    const fx = this.effects();
+    const s = this.drawPower(BALANCE.labPower * fx.energy);
     if (s <= 0) return;
     this.status = 'working';
-    this.progress += s / (TPS * TECHS[this.active].time);
+    this.progress += (s * fx.speed) / (TPS * TECHS[this.active].time);
     if (this.progress >= 1) {
-      sim.addResearchUnit(this.active);
+      const id = this.active;
       this.active = null;
       this.progress = 0;
+      const n = 1 + this.addBonus(fx.prod);
+      for (let i = 0; i < n; i++) sim.addResearchUnit(id);
     }
   }
 
@@ -1455,4 +1576,13 @@ const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Di
 
 export function createEntity(type: EntityType, id: number, x: number, y: number, dir: Dir): Entity {
   return new CLASSES[type](id, x, y, dir);
+}
+
+/** Restore a serialized entity (its own state plus the shared modules / productivity progress). */
+export function restoreEntity(d: Record<string, any>): Entity {
+  const e = createEntity(d.type, d.id, d.x, d.y, d.dir);
+  e.load(d);
+  if (Array.isArray(d.modules)) e.setModules(d.modules);
+  e.bonus = typeof d.bonus === 'number' ? d.bonus : 0;
+  return e;
 }
