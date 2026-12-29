@@ -1,9 +1,10 @@
-import { ACCUMULATOR, BALANCE, BELT_TIERS, DX, DY, ENTITIES, ITEMS, OIL_CODE, POLE_SPECS, RECIPES, RESOURCE_COLORS } from '../core/data';
+import { ACCUMULATOR, BALANCE, BEACON, BELT_TIERS, DX, DY, ENTITIES, ITEMS, OIL_CODE, POLE_SPECS, RECIPES, RESOURCE_COLORS } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
 import type { Blueprint } from '../core/blueprint';
 import {
   Accumulator,
   Assembler,
+  Beacon,
   Belt,
   BurnerDrill,
   Entity,
@@ -149,6 +150,7 @@ export class Renderer {
         ctx.setLineDash([]);
       }
       if (isPole(e)) this.drawSupplyArea(e.type, e.x, e.y, 'rgba(77,210,255,0.18)');
+      if (e instanceof Beacon) this.drawBeaconArea(e.x, e.y, 0.14);
       if (e instanceof Underground) {
         const p = e.partnerEntity(g);
         if (p) {
@@ -181,6 +183,7 @@ export class Renderer {
   private drawCoverage(visible: Entity[], overlay: Overlay) {
     for (const e of visible) if (isPole(e)) this.drawSupplyArea(e.type, e.x, e.y, 'rgba(77,210,255,0.12)');
     const gh = overlay.ghost;
+    if (gh?.type === 'beacon') this.drawBeaconArea(gh.x, gh.y, 0.2);
     if (gh && POLE_SPECS[gh.type]) {
       const s = ENTITIES[gh.type].size;
       this.drawSupplyArea(gh.type, gh.x, gh.y, 'rgba(77,210,255,0.22)');
@@ -190,6 +193,17 @@ export class Renderer {
       this.ctx.arc(gh.x + s / 2, gh.y + s / 2, POLE_SPECS[gh.type].reach, 0, Math.PI * 2);
       this.ctx.stroke();
     }
+  }
+
+  /** Area a beacon (top-left x, y) affects. */
+  private drawBeaconArea(x: number, y: number, alpha: number) {
+    const r = BEACON.range;
+    const side = ENTITIES.beacon.size + 2 * r;
+    this.ctx.fillStyle = `rgba(170,140,255,${alpha})`;
+    this.ctx.fillRect(x - r, y - r, side, side);
+    this.ctx.strokeStyle = 'rgba(190,170,255,0.8)';
+    this.ctx.lineWidth = 0.05;
+    this.ctx.strokeRect(x - r, y - r, side, side);
   }
 
   /** Darken the world at night. */
@@ -867,6 +881,25 @@ export class Renderer {
         ctx.fill();
         ctx.fillStyle = '#4dd2ff';
         ctx.fillRect(e.x + 0.6, e.y + 2.45, 1.8 * lab.progress, 0.12);
+        break;
+      }
+      case 'beacon': {
+        const on = (e as Beacon).active;
+        this.box(e.x, e.y, s, '#3a3266', '#5a4ea0');
+        ctx.strokeStyle = on ? '#c9b8ff' : '#7a70a0';
+        ctx.lineWidth = 0.1;
+        ctx.beginPath();
+        ctx.arc(e.x + 1.5, e.y + 1.5, 0.7, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(e.x + 1.5, e.y + 1.5);
+        ctx.lineTo(e.x + 1.5, e.y + 0.75);
+        ctx.stroke();
+        const glow = on ? 0.55 + 0.45 * Math.sin(tick * 0.15) : 0.25;
+        ctx.fillStyle = `rgba(200,180,255,${glow.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(e.x + 1.5, e.y + 0.7, 0.16, 0, Math.PI * 2);
+        ctx.fill();
         break;
       }
       default:

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BALANCE, GOALS, TECHS } from '../src/core/data';
 import type { Dir, EntityType } from '../src/core/data';
-import { Assembler, Chest, ElectricDrill, Entity, Generator, Lab, RocketSilo } from '../src/core/entities';
+import { Assembler, Beacon, Chest, ElectricDrill, Entity, Generator, Lab, RocketSilo } from '../src/core/entities';
 import { Game } from '../src/core/game';
 import { deserialize, serialize } from '../src/core/save';
 
@@ -152,6 +152,42 @@ function ore(g: Game): number {
   for (let y = -11; y <= -5; y++) for (let x = -9; x <= -3; x++) if (g.world.resourceItem(x, y) === 'iron-ore') n += g.world.resourceAmount(x, y);
   return n;
 }
+
+describe('beacons', () => {
+  it('share half of their speed/efficiency module effects with machines in range while powered', () => {
+    const g = new Game(SEED);
+    const asm = put<Assembler>(g, 'assembler-2', 0, 0);
+    const far = put<Assembler>(g, 'assembler-2', 10, 0);
+    const b = put<Beacon>(g, 'beacon', 3, 0);
+    put(g, 'pole', 3, 3);
+    const gen = put<Generator>(g, 'generator', 3, 4);
+    g.player.add('productivity-module', 1);
+    expect(g.insertModule(b, 'productivity-module')).toMatch('产能');
+    withModules(g, b, 'speed-module-3', 'speed-module-3');
+    run(g, 0.1);
+    expect([b.active, asm.effects().speed]).toEqual([false, 1]); // no power yet
+    for (let i = 0; i < 20; i++) gen.insert('coal');
+    run(g, 0.1);
+    expect(b.active).toBe(true);
+    expect(asm.effects().speed).toBeCloseTo(1.5);
+    expect(asm.effects().energy).toBeCloseTo(1.7);
+    expect(far.effects().speed).toBe(1);
+    expect(g.beaconsAffecting(asm)).toEqual([b]);
+
+    const b2 = withModules(g, put<Beacon>(g, 'beacon', 0, 3), 'efficiency-module-3');
+    run(g, 0.1);
+    expect(asm.effects().energy).toBeCloseTo(1.45); // effects stack
+    const copy = deserialize(JSON.parse(JSON.stringify(serialize(g))));
+    copy.update();
+    copy.update();
+    expect(copy.entityAt(0, 0)!.effects().energy).toBeCloseTo(1.45);
+
+    expect(g.removeModule(b, 0)).toBe(true);
+    expect(asm.effects().speed).toBeCloseTo(1.25);
+    expect(g.remove(b2)).toBe(true);
+    expect(asm.effects().energy).toBeCloseTo(1.35);
+  });
+});
 
 describe('infinite research', () => {
   it('levels up repeatedly with growing cost and keeps researching', () => {

@@ -37,7 +37,8 @@ export type EntityType =
   | 'pumpjack'
   | 'refinery'
   | 'chemical-plant'
-  | 'rocket-silo';
+  | 'rocket-silo'
+  | 'beacon';
 
 /** Belt-like tiers: speed in tiles/second and underground range. */
 export const BELT_TIERS: Record<string, { speed: number; range: number; color: string }> = {
@@ -166,6 +167,7 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'refinery', name: '炼油厂', short: '炼', color: '#8a6a4a', stack: 10, shape: 'building', place: 'refinery' },
   { id: 'chemical-plant', name: '化工厂', short: '化', color: '#4a8a6a', stack: 10, shape: 'building', place: 'chemical-plant' },
   { id: 'rocket-silo', name: '火箭发射井', short: '井', color: '#5a5a6a', stack: 1, shape: 'building', place: 'rocket-silo' },
+  { id: 'beacon', name: '插件塔', short: '塔', color: '#6a5ad0', stack: 10, shape: 'building', place: 'beacon' },
 ];
 
 export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((d) => [d.id, d]));
@@ -230,6 +232,7 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
   refinery: { type: 'refinery', name: '炼油厂', size: 3, rotatable: false, power: 'consumer' },
   'chemical-plant': { type: 'chemical-plant', name: '化工厂', size: 3, rotatable: false, power: 'consumer' },
   'rocket-silo': { type: 'rocket-silo', name: '火箭发射井', size: 5, rotatable: false, power: 'consumer' },
+  beacon: { type: 'beacon', name: '插件塔', size: 3, rotatable: false, power: 'consumer' },
 };
 
 export const BUILD_ORDER: EntityType[] = [
@@ -263,6 +266,7 @@ export const BUILD_ORDER: EntityType[] = [
   'big-pole',
   'substation',
   'lab',
+  'beacon',
   'pumpjack',
   'refinery',
   'chemical-plant',
@@ -352,6 +356,7 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('purple-science', '生产研究包', 'craft', 21, { 'electric-furnace': 1, 'productivity-module': 1, 'steel-plate': 10, stone: 10 }, { 'purple-science': 3 }),
     R('yellow-science', '效能研究包', 'craft', 21, { lds: 3, 'processing-unit': 2, engine: 2 }, { 'yellow-science': 3 }),
     R('satellite', '卫星', 'craft', 5, { lds: 25, 'solar-panel': 25, accumulator: 25, 'processing-unit': 25, 'rocket-fuel': 25 }, { satellite: 1 }),
+    R('beacon', '插件塔', 'craft', 15, { circuit: 20, 'advanced-circuit': 20, 'steel-plate': 10, 'copper-cable': 10 }, { beacon: 1 }),
   ].map((r) => [r.id, r]),
 );
 
@@ -428,6 +433,7 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
       { id: 'modules-2', name: '模块 2', desc: '解锁速度/节能/产能模块 2', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1 }, count: 150, time: 30, prereq: ['production-science', 'advanced-electronics-2'], unlocks: ['speed-module-2', 'efficiency-module-2', 'productivity-module-2'] },
       { id: 'modules-3', name: '模块 3', desc: '解锁速度/节能/产能模块 3', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1 }, count: 200, time: 30, prereq: ['modules-2', 'utility-science'], unlocks: ['speed-module-3', 'efficiency-module-3', 'productivity-module-3'] },
       { id: 'space-science', name: '太空研究', desc: '解锁卫星。把卫星放进火箭发射井一起发射，会带回 1000 个太空研究包', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1 }, count: 200, time: 30, prereq: ['utility-science', 'production-science', 'accumulators'], unlocks: ['satellite'] },
+      { id: 'effect-transmission', name: '效果传输', desc: '解锁插件塔（3x3，2 个模块槽）：把自身模块效果的 50% 传给周围 9x9 范围内有模块槽的机器。不能装产能模块', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1 }, count: 75, time: 30, prereq: ['production-science', 'advanced-electronics-2'], unlocks: ['beacon'] },
       { id: 'mining-productivity-inf', name: '采矿产能（无限）', desc: '每级让所有采矿机和抽油机额外产出 +10%（不消耗矿藏）。可无限研究，每级成本递增', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1, 'white-science': 1 }, count: 100, time: 60, prereq: ['space-science', 'mining-productivity-2'], unlocks: [], infinite: true, miningProductivity: 0.1 },
     ] as Tech[]
   ).map((t) => [t.id, t]),
@@ -580,7 +586,11 @@ export const MODULE_SLOTS: Partial<Record<EntityType, number>> = {
   lab: 2,
   pumpjack: 2,
   'rocket-silo': 4,
+  beacon: 2,
 };
+
+/** Beacons share half of their module effects with machines whose footprint touches the area `range` tiles around them. */
+export const BEACON = { power: 480e3, range: 3, effectivity: 0.5 };
 
 /** Productivity modules only work on intermediate products (not buildings, modules or the satellite). */
 export function productivityAllowed(recipeId: string | null): boolean {

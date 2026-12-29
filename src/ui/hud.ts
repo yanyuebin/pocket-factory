@@ -10,6 +10,8 @@ import {
   INSERTER_TYPES,
   ITEMS,
   MODULE_ITEMS,
+  MODULES,
+  BEACON,
   POLE_SPECS,
   productivityAllowed,
   RECIPES,
@@ -37,6 +39,7 @@ import {
   RocketSilo,
   SolarPanel,
   Accumulator,
+  Beacon,
   STATUS_TEXT,
 } from '../core/entities';
 import { Game } from '../core/game';
@@ -140,6 +143,7 @@ const TOOL_LABEL: Record<EntityType, string> = {
   refinery: '炼油厂',
   'chemical-plant': '化工厂',
   'rocket-silo': '发射井',
+  beacon: '插件塔',
 };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -1147,6 +1151,7 @@ export class Hud {
         <li>🛢 石油：原油井在出生点北方（紫色圆点），抽油机把原油按“桶”输出到传送带；炼油厂炼成石油气，化工厂做塑料、硫磺、固体燃料（不需要管道）。</li>
         <li>🚀 终局：研究火箭发射井，送入低密度结构、火箭燃料、火箭控制单元造出 20 个零件，然后点发射！</li>
         <li>🧩 模块：组装机 2/3、电钻、电炉、化工厂、炼油厂、研究中心、抽油机、发射井有模块槽。速度模块加速但更耗电，节能模块省电，产能模块额外产出（只对中间产品有效）。</li>
+        <li>📡 插件塔：装速度/节能模块后，把 50% 的效果传给周围 9x9 范围内有模块槽的机器，多座插件塔可以叠加。</li>
         <li>🛰 发射后：生产研究包（紫）、效能研究包（黄）解锁更强的模块；卫星随火箭发射会带回 1000 个太空研究包（白），用于无限研究“采矿产能”。</li>
         <li>⬆ 升级：选中高级建筑点/拖过低级同类即可原地替换（保留方向、配方和物品）；⬆ 工具框选一片区域，无人机会自动逐个升级。</li>
         <li>游戏自动保存；离开后回来会补算最多 10 分钟的产量。</li>
@@ -1156,12 +1161,24 @@ export class Hud {
   /** Module slots: tap a filled slot to take the module out, tap a backpack module to insert it. */
   private renderModules(g: Game, e: Entity): string {
     if (!e.moduleSlots) return '';
+    const beacon = e instanceof Beacon;
     const recipe = e instanceof Assembler ? e.recipe : e instanceof Furnace ? e.active : null;
     const prodOk = !(e instanceof Assembler || e instanceof Furnace) || !recipe || productivityAllowed(recipe);
-    const fx = e.effects(prodOk);
-    const parts = [`速度 ${pct(fx.speed - 1)}`, `耗电 ${pct(fx.energy - 1)}`];
-    if (fx.prod) parts.push(`产能 ${pct(fx.prod)}`);
-    let html = `<div class="section">模块槽 ${e.modules.length}/${e.moduleSlots}${e.modules.length ? ` · ${parts.join(' · ')}` : ''}</div><div class="slots">`;
+    let summary = '';
+    if (beacon) {
+      const b = { speed: 0, energy: 0 };
+      for (const m of e.modules) {
+        b.speed += MODULES[m].speed * BEACON.effectivity;
+        b.energy += MODULES[m].energy * BEACON.effectivity;
+      }
+      if (e.modules.length) summary = ` · 传给周围：速度 ${pct(b.speed)} · 耗电 ${pct(b.energy)}`;
+    } else {
+      const fx = e.effects(prodOk);
+      const parts = [`速度 ${pct(fx.speed - 1)}`, `耗电 ${pct(fx.energy - 1)}`];
+      if (fx.prod) parts.push(`产能 ${pct(fx.prod)}`);
+      if (fx.speed !== 1 || fx.energy !== 1 || fx.prod) summary = ` · ${parts.join(' · ')}`;
+    }
+    let html = `<div class="section">模块槽 ${e.modules.length}/${e.moduleSlots}${summary}</div><div class="slots">`;
     for (let i = 0; i < e.moduleSlots; i++) {
       const m = e.modules[i];
       html += m
@@ -1169,10 +1186,17 @@ export class Hud {
         : '<button class="slot" disabled><span class="ico empty"></span><small>空槽</small></button>';
     }
     html += '</div>';
-    if (!prodOk && e.modules.some((m) => m.startsWith('productivity'))) {
+    if (beacon) {
+      const area = e.size + 2 * BEACON.range;
+      html += `<div class="dim">把模块效果的 ${BEACON.effectivity * 100}% 传给 ${area}x${area} 范围内有模块槽的机器（组装机 2/3、电钻、电炉、化工厂等）；${(e as Beacon).active ? '正在生效' : '需要通电并装入模块才生效'}。不能装产能模块。</div>`;
+    } else {
+      const bs = g.beaconsAffecting(e);
+      if (bs.length) html += `<div class="dim">📡 受 ${bs.length} 座插件塔影响（${bs.filter((b) => b.active).length} 座生效中）</div>`;
+    }
+    if (!prodOk && e.modules.some((m) => MODULES[m].prod > 0)) {
       html += '<div class="power warn">产能模块只对中间产品有效（不能用于建筑、模块、卫星），当前配方下不起作用</div>';
     }
-    const have = MODULE_ITEMS.filter((m) => g.player.count(m) > 0);
+    const have = MODULE_ITEMS.filter((m) => g.player.count(m) > 0 && !(beacon && MODULES[m].prod > 0));
     if (e.modules.length < e.moduleSlots && have.length) {
       html += '<div class="dim">点击背包里的模块插入：</div><div class="slots">';
       for (const m of have) html += `<button class="slot" data-act="mod-insert" data-item="${m}">${icon(m)}<b>${g.player.count(m)}</b><small>${esc(ITEMS[m].name)}</small></button>`;

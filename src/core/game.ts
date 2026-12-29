@@ -1,5 +1,6 @@
 import {
   BALANCE,
+  BEACON,
   BELT_TIERS,
   canFastReplace,
   canMineCode,
@@ -23,7 +24,7 @@ import {
 import type { Dir, EntityType, Goal, Tech } from './data';
 import { decodeBlueprint, makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
-import { Assembler, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, restoreEntity, RocketSilo, Splitter, Underground } from './entities';
+import { Assembler, Beacon, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, restoreEntity, RocketSilo, Splitter, Underground } from './entities';
 import type { Sim, Slot, Status } from './entities';
 import { Inventory } from './inventory';
 import { PowerSystem } from './power';
@@ -225,6 +226,58 @@ export class Game implements Sim {
     let p = 0;
     for (const [id, lv] of Object.entries(this.techLevels)) p += (TECHS[id]?.miningProductivity ?? 0) * lv;
     return p;
+  }
+
+  // ------------------------------------------------------------ beacons
+
+  private beaconEvents = 0;
+  private beaconMap = new Map<number, Beacon[]>();
+  private beaconMapTopo = -1;
+
+  get beaconStamp(): number {
+    // Both parts only ever grow, so any change yields a new, never-seen value.
+    return this.topology * 4096 + this.beaconEvents;
+  }
+
+  beaconsChanged() {
+    this.beaconEvents++;
+  }
+
+  /** Beacons whose area touches the entity (active or not). */
+  beaconsAffecting(e: Entity): Beacon[] {
+    if (this.beaconMapTopo !== this.topology) {
+      this.beaconMap.clear();
+      this.beaconMapTopo = this.topology;
+      for (const b of this.entities.values()) {
+        if (!(b instanceof Beacon)) continue;
+        const r = BEACON.range;
+        const seen = new Set<Entity>();
+        for (let y = b.y - r; y < b.y + b.size + r; y++) {
+          for (let x = b.x - r; x < b.x + b.size + r; x++) {
+            const t = this.entityAt(x, y);
+            if (!t || seen.has(t) || t instanceof Beacon || !t.moduleSlots) continue;
+            seen.add(t);
+            let list = this.beaconMap.get(t.id);
+            if (!list) this.beaconMap.set(t.id, (list = []));
+            list.push(b);
+          }
+        }
+      }
+    }
+    return this.beaconMap.get(e.id) ?? [];
+  }
+
+  beaconEffect(e: Entity): { speed: number; energy: number } {
+    let speed = 0;
+    let energy = 0;
+    for (const b of this.beaconsAffecting(e)) {
+      if (!b.active) continue;
+      for (const m of b.modules) {
+        speed += MODULES[m].speed * BEACON.effectivity;
+        energy += MODULES[m].energy * BEACON.effectivity;
+      }
+    }
+    return { speed, energy };
   }
 
   currentTech(): Tech | null {
@@ -974,8 +1027,10 @@ export class Game implements Sim {
     if (!MODULES[item]) return '不是模块';
     if (e.modules.length >= e.moduleSlots) return e.moduleSlots ? '模块槽已满' : `${ENTITIES[e.type].name}没有模块槽`;
     if (this.player.count(item) < 1) return `背包里没有${ITEMS[item].name}`;
+    if (e instanceof Beacon && MODULES[item].prod > 0) return '插件塔不能装产能模块';
     this.player.remove(item, 1);
     e.setModules([...e.modules, item]);
+    if (e instanceof Beacon) this.beaconsChanged();
     return null;
   }
 
@@ -985,6 +1040,7 @@ export class Game implements Sim {
     if (!m || !this.player.canAdd(m, 1)) return false;
     this.player.add(m, 1);
     e.setModules(e.modules.filter((_, k) => k !== i));
+    if (e instanceof Beacon) this.beaconsChanged();
     return true;
   }
 

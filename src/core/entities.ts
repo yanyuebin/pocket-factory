@@ -2,6 +2,7 @@ import {
   ACCUMULATOR,
   ASSEMBLER_SPECS,
   BALANCE,
+  BEACON,
   BELT_TIERS,
   canMineCode,
   DX,
@@ -46,6 +47,11 @@ export interface Sim {
   miningProductivity(): number;
   /** Launch a finished rocket (used by silos set to auto-launch). */
   launchRocket(silo: RocketSilo): boolean;
+  /** Summed beacon effects (already scaled by effectivity) reaching an entity. */
+  beaconEffect(e: Entity): { speed: number; energy: number };
+  /** Changes whenever beacon effects might have changed (layout, beacon modules or beacon power). */
+  readonly beaconStamp: number;
+  beaconsChanged(): void;
 }
 
 export type Status =
@@ -97,6 +103,7 @@ export abstract class Entity {
   /** Accumulated productivity bonus; a whole unit becomes one extra craft. */
   bonus = 0;
   private fx: [ModuleEffect | null, ModuleEffect | null] = [null, null];
+  private fxStamp = -1;
 
   constructor(
     public id: number,
@@ -119,10 +126,15 @@ export abstract class Entity {
   }
 
   /**
-   * Combined module effects as multipliers (speed, energy) and extra output (prod).
+   * Combined module + beacon effects as multipliers (speed, energy) and extra output (prod).
    * With `allowProd` false, productivity modules are ignored entirely (recipe not eligible).
    */
   effects(allowProd = true): ModuleEffect {
+    const stamp = this.sim ? this.sim.beaconStamp : -1;
+    if (stamp !== this.fxStamp) {
+      this.fx = [null, null];
+      this.fxStamp = stamp;
+    }
     const k = allowProd ? 1 : 0;
     const hit = this.fx[k];
     if (hit) return hit;
@@ -135,6 +147,11 @@ export abstract class Entity {
       speed += e.speed;
       energy += e.energy;
       prod += e.prod;
+    }
+    if (this.sim && this.moduleSlots && !(this instanceof Beacon)) {
+      const b = this.sim.beaconEffect(this);
+      speed += b.speed;
+      energy += b.energy;
     }
     // Like Factorio: speed and energy can't drop below 20%.
     return (this.fx[k] = { speed: Math.max(0.2, 1 + speed), energy: Math.max(0.2, 1 + energy), prod });
@@ -1535,6 +1552,25 @@ export class Lab extends Entity {
   }
 }
 
+// ---------------------------------------------------------------- Beacon
+
+/** Shares its modules' speed/energy effects (at reduced strength) with nearby machines. */
+export class Beacon extends Entity {
+  readonly type = 'beacon';
+  /** Powered and holding modules: its effects currently reach nearby machines. */
+  active = false;
+
+  override update(sim: Sim) {
+    const s = this.drawPower(BEACON.power);
+    const on = s > 0 && this.modules.length > 0;
+    if (on !== this.active) {
+      this.active = on;
+      sim.beaconsChanged();
+    }
+    if (s > 0) this.status = this.modules.length ? 'working' : 'idle';
+  }
+}
+
 // ---------------------------------------------------------------- Factory
 
 const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Dir) => Entity> = {
@@ -1572,6 +1608,7 @@ const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Di
   refinery: Refinery,
   'chemical-plant': ChemicalPlant,
   'rocket-silo': RocketSilo,
+  beacon: Beacon,
 };
 
 export function createEntity(type: EntityType, id: number, x: number, y: number, dir: Dir): Entity {
