@@ -1,6 +1,8 @@
-import { BALANCE, DEFAULT_RECIPES, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, RECIPES, TECHS, TPS } from './data';
+import { BALANCE, DEFAULT_RECIPES, DX, DY, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, RECIPES, TECHS, TPS } from './data';
 import type { Dir, EntityType, Goal, Tech } from './data';
-import { Assembler, BurnerDrill, createEntity, Entity, Furnace, Generator } from './entities';
+import { makeBlueprint } from './blueprint';
+import type { Blueprint, BpEntity } from './blueprint';
+import { Assembler, BurnerDrill, createEntity, Entity, Furnace, Generator, Splitter, Underground } from './entities';
 import type { Sim, Slot } from './entities';
 import { Inventory } from './inventory';
 import { PowerSystem } from './power';
@@ -90,6 +92,12 @@ export class Game implements Sim {
   /** Completed units per tech (kept when switching research). */
   researchUnits: Record<string, number> = {};
   research: string | null = null;
+  /** Planned buildings waiting for the construction drone (in build order). */
+  ghosts: BpEntity[] = [];
+  private ghostGrid = new Map<number, BpEntity>();
+  blueprints: Blueprint[] = [];
+  nextBlueprintId = 1;
+  topology = 0;
 
   constructor(readonly seed: number) {
     this.world = new World(seed);
@@ -105,6 +113,14 @@ export class Game implements Sim {
 
   entityAt(x: number, y: number): Entity | undefined {
     return this.grid.get(gridKey(x, y));
+  }
+
+  entityById(id: number): Entity | undefined {
+    return this.entities.get(id);
+  }
+
+  ghostAt(x: number, y: number): BpEntity | undefined {
+    return this.ghostGrid.get(gridKey(x, y));
   }
 
   recordProduced(item: string, n = 1) {
@@ -201,13 +217,51 @@ export class Game implements Sim {
   // ------------------------------------------------------------ commands
 
   /** Place an entity with top-left at (x, y). Returns the entity or an error message. */
-  place(type: EntityType, x: number, y: number, dir: Dir, useItem = true): Entity | string {
+  place(type: EntityType, x: number, y: number, dir: Dir, useItem = true, mode?: 'in' | 'out'): Entity | string {
     const err = this.canPlace(type, x, y, useItem);
     if (err) return err;
     if (useItem) this.player.remove(type, 1);
+    const size = ENTITIES[type].size;
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        const gh = this.ghostAt(x + dx, y + dy);
+        if (gh) this.removeGhost(gh);
+      }
+    }
     const e = createEntity(type, this.nextId++, x, y, ENTITIES[type].rotatable ? dir : 0);
     this.addEntity(e);
+    if (e instanceof Underground) this.pairUnderground(e, mode);
+    this.topology++;
     return e;
+  }
+
+  /**
+   * Pair an underground belt half. Without an explicit mode it becomes an exit if an unpaired
+   * entrance facing the same way is within range behind it, otherwise an entrance.
+   */
+  private pairUnderground(u: Underground, mode?: 'in' | 'out') {
+    const find = (d: number, want: 'in' | 'out'): Underground | null => {
+      for (let k = 1; k <= BALANCE.undergroundRange; k++) {
+        const e = this.entityAt(u.x + DX[d] * k, u.y + DY[d] * k);
+        if (e instanceof Underground && e.dir === u.dir && e.mode === want && e.partner === null) return e;
+      }
+      return null;
+    };
+    const link = (a: Underground, b: Underground) => {
+      a.partner = b.id;
+      b.partner = a.id;
+    };
+    if (mode !== 'in') {
+      const entrance = find((u.dir + 2) % 4, 'in');
+      if (entrance || mode === 'out') {
+        u.mode = 'out';
+        if (entrance) link(entrance, u);
+        return;
+      }
+    }
+    u.mode = 'in';
+    const exit = find(u.dir, 'out');
+    if (exit) link(u, exit);
   }
 
   addEntity(e: Entity) {
@@ -216,13 +270,30 @@ export class Game implements Sim {
     this.nextId = Math.max(this.nextId, e.id + 1);
     e.sim = this;
     if (ENTITIES[e.type].power) this.power.dirty = true;
+    this.topology++;
   }
 
   /** Remove an entity, returning it and its contents to the player. */
   remove(e: Entity): void {
+    if (e instanceof Underground) {
+      const p = e.partnerEntity(this);
+      if (p) {
+        p.partner = null;
+        // Items already past the entrance tile are returned when the exit disappears.
+        if (e.mode === 'out') {
+          const lost = p.items.filter((it) => it.pos > 1);
+          p.items = p.items.filter((it) => it.pos <= 1);
+          const bag: Record<string, number> = {};
+          for (const it of lost) bag[it.item] = (bag[it.item] ?? 0) + 1;
+          this.giveToPlayer(bag);
+        }
+      }
+      e.partner = null;
+    }
     this.entities.delete(e.id);
     for (let dy = 0; dy < e.size; dy++) for (let dx = 0; dx < e.size; dx++) this.grid.delete(gridKey(e.x + dx, e.y + dy));
     if (ENTITIES[e.type].power) this.power.dirty = true;
+    this.topology++;
     e.sim = null;
     e.net = null;
     const refund = { ...e.contents() };
@@ -231,8 +302,103 @@ export class Game implements Sim {
   }
 
   rotate(e: Entity, dir?: Dir) {
-    if (!ENTITIES[e.type].rotatable) return;
+    // Underground halves are paired along their direction, so they keep it.
+    if (!ENTITIES[e.type].rotatable || e instanceof Underground) return;
     e.dir = dir ?? (((e.dir + 1) % 4) as Dir);
+    this.topology++;
+  }
+
+  setFilter(e: Splitter, item: string | null) {
+    e.filter = item && ITEMS[item] ? item : null;
+  }
+
+  // ------------------------------------------------------------ ghosts & blueprints
+
+  /** Queue a planned building. Returns false if the spot is blocked or already built. */
+  placeGhost(gh: BpEntity): boolean {
+    const size = ENTITIES[gh.type].size;
+    const existing = this.entityAt(gh.x, gh.y);
+    if (existing && existing.type === gh.type && existing.x === gh.x && existing.y === gh.y) return false;
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        if (this.entityAt(gh.x + dx, gh.y + dy) || this.ghostAt(gh.x + dx, gh.y + dy)) return false;
+      }
+    }
+    const g = { ...gh };
+    this.ghosts.push(g);
+    for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) this.ghostGrid.set(gridKey(g.x + dx, g.y + dy), g);
+    return true;
+  }
+
+  removeGhost(gh: BpEntity) {
+    const i = this.ghosts.indexOf(gh);
+    if (i < 0) return;
+    this.ghosts.splice(i, 1);
+    const size = ENTITIES[gh.type].size;
+    for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) this.ghostGrid.delete(gridKey(gh.x + dx, gh.y + dy));
+  }
+
+  cancelGhosts() {
+    for (const gh of [...this.ghosts]) this.removeGhost(gh);
+  }
+
+  /** Items still needed to finish all ghosts. */
+  ghostNeeds(): Record<string, number> {
+    const need: Record<string, number> = {};
+    for (const gh of this.ghosts) need[gh.type] = (need[gh.type] ?? 0) + 1;
+    return need;
+  }
+
+  /** Construction drone: build the first ghost we have the item for. */
+  private buildGhosts() {
+    for (const gh of this.ghosts) {
+      if (this.player.count(gh.type) < 1) continue;
+      this.removeGhost(gh);
+      const e = this.place(gh.type, gh.x, gh.y, gh.dir, true, gh.mode);
+      if (typeof e === 'string') {
+        this.events.push(`无法建造${ITEMS[gh.type].name}：${e}`);
+        return;
+      }
+      if (e instanceof Assembler && gh.recipe && this.isUnlocked(gh.recipe)) e.setRecipe(gh.recipe);
+      if (e instanceof Splitter && gh.filter) this.setFilter(e, gh.filter);
+      return;
+    }
+  }
+
+  /** Copy every entity overlapping the rectangle into a new blueprint. */
+  createBlueprint(x0: number, y0: number, x1: number, y1: number): Blueprint | null {
+    const [ax, bx] = [Math.min(x0, x1), Math.max(x0, x1)];
+    const [ay, by] = [Math.min(y0, y1), Math.max(y0, y1)];
+    const set = new Set<Entity>();
+    for (let y = ay; y <= by; y++) {
+      for (let x = ax; x <= bx; x++) {
+        const e = this.entityAt(x, y);
+        if (e) set.add(e);
+      }
+    }
+    const bp = makeBlueprint([...set], this.nextBlueprintId, `蓝图 ${this.nextBlueprintId}`);
+    if (!bp) return null;
+    this.nextBlueprintId++;
+    this.blueprints.unshift(bp);
+    this.blueprints.length = Math.min(this.blueprints.length, BALANCE.maxBlueprints);
+    return bp;
+  }
+
+  deleteBlueprint(id: number) {
+    this.blueprints = this.blueprints.filter((b) => b.id !== id);
+  }
+
+  /** Queue ghosts for a blueprint with its top-left at (ox, oy). */
+  pasteBlueprint(bp: Blueprint, ox: number, oy: number): { placed: number; skipped: number } {
+    let placed = 0;
+    let skipped = 0;
+    // Entrances first so exits pair to them when built in order.
+    const order = [...bp.entities].sort((a, b) => (a.mode === 'in' ? 0 : 1) - (b.mode === 'in' ? 0 : 1));
+    for (const e of order) {
+      if (this.placeGhost({ ...e, x: ox + e.x, y: oy + e.y })) placed++;
+      else skipped++;
+    }
+    return { placed, skipped };
   }
 
   setRecipe(e: Assembler, recipe: string | null) {
@@ -335,6 +501,7 @@ export class Game implements Sim {
     if (this.power.dirty) this.power.rebuild(this.entities.values());
     for (const e of this.entities.values()) e.update(this);
     this.power.tick();
+    if (this.ghosts.length && this.tick % BALANCE.ghostBuildTicks === 0) this.buildGhosts();
     this.updateCrafting();
     this.updateManualMining();
   }

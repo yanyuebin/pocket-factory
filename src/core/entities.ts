@@ -8,6 +8,9 @@ import type { World } from './world';
 export interface Sim {
   world: World;
   entityAt(x: number, y: number): Entity | undefined;
+  entityById(id: number): Entity | undefined;
+  /** Incremented whenever entities are added, removed or rotated (for cached neighbour lookups). */
+  topology: number;
   recordProduced(item: string, n?: number): void;
   isUnlocked(recipe: string): boolean;
   currentTech(): Tech | null;
@@ -70,10 +73,11 @@ export abstract class Entity {
   }
 
   update(_sim: Sim): void {}
-  canAccept(_item: string): boolean {
+  /** Can one `item` be inserted? `from` is the inserting entity (used to pick a belt lane). */
+  canAccept(_item: string, _from?: Entity): boolean {
     return false;
   }
-  insert(_item: string): boolean {
+  insert(_item: string, _from?: Entity): boolean {
     return false;
   }
   /** Remove and return one output item matching the filter. */
@@ -147,41 +151,164 @@ export class Burner {
   }
 }
 
-// ---------------------------------------------------------------- Belt
+// ---------------------------------------------------------------- Belts (two lanes)
+
+export type Lane = 0 | 1; // 0 = left, 1 = right (relative to the belt direction)
 
 export interface BeltItem {
   item: string;
   pos: number; // 0 = entry edge, 1 = exit edge
+  lane: Lane;
 }
 
-export class Belt extends Entity {
-  readonly type = 'belt';
+const leftOf = (d: number) => (d + 3) % 4;
+const rightOf = (d: number) => (d + 1) % 4;
+
+/** Lane an item lands on when dropped onto a belt facing `beltDir` while moving in `dropDir` (far lane). */
+export function dropLane(beltDir: number, dropDir: number): Lane {
+  return dropDir === leftOf(beltDir) ? 0 : 1;
+}
+
+/** Scratch list reused by LaneTrack.advance (consumed immediately by the caller). */
+const READY: BeltItem[] = [];
+
+/** Shared lane-based item track used by belts and underground entrances. */
+abstract class LaneTrack extends Entity {
   /** Sorted by ascending pos. */
   items: BeltItem[] = [];
 
-  gapAt(pos: number): boolean {
+  gapAt(pos: number, lane: Lane): boolean {
     const s = BALANCE.beltSpacing - 1e-6;
-    return this.items.every((it) => Math.abs(it.pos - pos) >= s);
+    return this.items.every((it) => it.lane !== lane || Math.abs(it.pos - pos) >= s);
   }
 
-  insertAt(item: string, pos: number) {
-    this.items.push({ item, pos });
+  insertAt(item: string, pos: number, lane: Lane) {
+    this.items.push({ item, pos, lane });
     this.items.sort((a, b) => a.pos - b.pos);
   }
 
-  private findInsertPos(): number | null {
-    for (const p of [0.5, 0.25, 0.75, 0]) if (this.gapAt(p)) return p;
+  /** Advance items toward `end`; returns items (per lane, front-most) that reached the end. */
+  protected advance(end: number): BeltItem[] {
+    const items = this.items;
+    let limit0 = end;
+    let limit1 = end;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      const limit = it.lane === 0 ? limit0 : limit1;
+      it.pos = Math.max(it.pos, Math.min(it.pos + BALANCE.beltSpeed, limit));
+      if (it.lane === 0) limit0 = it.pos - BALANCE.beltSpacing;
+      else limit1 = it.pos - BALANCE.beltSpacing;
+    }
+    READY.length = 0;
+    let seen0 = false;
+    let seen1 = false;
+    for (let i = items.length - 1; i >= 0 && !(seen0 && seen1); i--) {
+      const it = items[i];
+      if (it.lane === 0 ? seen0 : seen1) continue;
+      if (it.lane === 0) seen0 = true;
+      else seen1 = true;
+      if (it.pos >= end) READY.push(it);
+    }
+    return READY;
+  }
+
+  protected removeItem(it: BeltItem) {
+    const i = this.items.indexOf(it);
+    if (i >= 0) this.items.splice(i, 1);
+  }
+
+  override contents() {
+    const bag: Record<string, number> = {};
+    for (const it of this.items) addTo(bag, it.item, 1);
+    return bag;
+  }
+
+  override serialize() {
+    return { ...super.serialize(), items: this.items.map((i) => [i.item, i.pos, i.lane]) };
+  }
+  override load(d: Record<string, any>) {
+    this.items = ((d.items ?? []) as [string, number, Lane?][]).map(([item, pos, lane]) => ({ item, pos, lane: lane ?? 1 }));
+  }
+}
+
+/** Does `e` push items into the tile (x, y) when facing `dir`? */
+function feedsFrom(e: Entity | undefined, dir: number): boolean {
+  if (!e || e.dir !== dir) return false;
+  if (e instanceof Belt || e instanceof Splitter) return true;
+  return e instanceof Underground && e.mode === 'out';
+}
+
+/**
+ * Move an item that is leaving tile (sx, sy) in direction `moveDir` into `target`.
+ * Handles straight joins, curves (lanes preserved) and side-loading (onto the near lane).
+ */
+export function feed(sim: Sim, target: Entity | undefined, item: string, lane: Lane, moveDir: number): boolean {
+  if (!target) return false;
+  if (target instanceof Belt) {
+    if (target.dir === (moveDir + 2) % 4) return false;
+    if (target.dir === moveDir || target.curveFrom(sim) === (moveDir + 2) % 4) {
+      if (!target.gapAt(0, lane)) return false;
+      target.insertAt(item, 0, lane);
+      return true;
+    }
+    const near: Lane = moveDir === rightOf(target.dir) ? 0 : 1;
+    if (!target.gapAt(0.5, near)) return false;
+    target.insertAt(item, 0.5, near);
+    return true;
+  }
+  if (target instanceof Underground) {
+    if (target.mode !== 'in' || target.dir !== moveDir || !target.gapAt(0, lane)) return false;
+    target.insertAt(item, 0, lane);
+    return true;
+  }
+  if (target instanceof Splitter) return target.accept(item, lane);
+  return false;
+}
+
+export class Belt extends LaneTrack {
+  readonly type = 'belt';
+  /** Side the belt curves in from (set each update; used for rendering). */
+  curve: number | null = null;
+  private curveVersion = -1;
+  private curveCache: number | null = null;
+
+  /** If this belt is a curve, the side direction its input comes from; otherwise null. */
+  curveFrom(sim: Sim): number | null {
+    if (this.curveVersion === sim.topology) return this.curveCache;
+    this.curveVersion = sim.topology;
+    this.curveCache = this.computeCurve(sim);
+    return this.curveCache;
+  }
+
+  private computeCurve(sim: Sim): number | null {
+    const back = (this.dir + 2) % 4;
+    if (feedsFrom(sim.entityAt(this.x + DX[back], this.y + DY[back]), this.dir)) return null;
+    const l = leftOf(this.dir);
+    const r = rightOf(this.dir);
+    const fromLeft = feedsFrom(sim.entityAt(this.x + DX[l], this.y + DY[l]), r);
+    const fromRight = feedsFrom(sim.entityAt(this.x + DX[r], this.y + DY[r]), l);
+    if (fromLeft === fromRight) return null;
+    return fromLeft ? l : r;
+  }
+
+  private findInsertPos(lane: Lane): number | null {
+    for (const p of [0.5, 0.25, 0.75, 0]) if (this.gapAt(p, lane)) return p;
     return null;
   }
 
-  override canAccept(): boolean {
-    return this.findInsertPos() !== null;
+  private laneFrom(from?: Entity): Lane {
+    return from ? dropLane(this.dir, from.dir) : 1;
   }
 
-  override insert(item: string): boolean {
-    const p = this.findInsertPos();
+  override canAccept(_item: string, from?: Entity): boolean {
+    return this.findInsertPos(this.laneFrom(from)) !== null;
+  }
+
+  override insert(item: string, from?: Entity): boolean {
+    const lane = this.laneFrom(from);
+    const p = this.findInsertPos(lane);
     if (p === null) return false;
-    this.insertAt(item, p);
+    this.insertAt(item, p, lane);
     return true;
   }
 
@@ -193,42 +320,139 @@ export class Belt extends Entity {
   }
 
   override update(sim: Sim) {
-    const items = this.items;
-    if (items.length === 0) {
+    this.curve = this.curveFrom(sim);
+    if (this.items.length === 0) {
       this.status = 'idle';
       return;
     }
-    let limit = 1;
-    for (let i = items.length - 1; i >= 0; i--) {
-      const it = items[i];
-      it.pos = Math.max(it.pos, Math.min(it.pos + BALANCE.beltSpeed, limit));
-      limit = it.pos - BALANCE.beltSpacing;
-    }
-    const front = items[items.length - 1];
-    if (front.pos >= 1) {
-      const next = sim.entityAt(this.x + DX[this.dir], this.y + DY[this.dir]);
-      if (next instanceof Belt && next.dir !== (this.dir + 2) % 4) {
-        const entry = next.dir === this.dir ? 0 : 0.5;
-        if (next.gapAt(entry)) {
-          next.insertAt(front.item, entry);
-          items.pop();
-        }
-      }
+    const next = sim.entityAt(this.x + DX[this.dir], this.y + DY[this.dir]);
+    const ready = this.advance(1);
+    for (let i = 0; i < ready.length; i++) {
+      const it = ready[i];
+      if (feed(sim, next, it.item, it.lane, this.dir)) this.removeItem(it);
     }
     this.status = 'working';
+  }
+}
+
+// ---------------------------------------------------------------- Splitter
+
+/** 1x1 distributor: sends items round-robin to front / left / right; with a filter, the filtered item goes front only. */
+export class Splitter extends Entity {
+  readonly type = 'splitter';
+  buffer: { item: string; lane: Lane }[] = [];
+  next = 0;
+  filter: string | null = null;
+
+  accept(item: string, lane: Lane): boolean {
+    if (this.buffer.length >= BALANCE.splitterBuffer) return false;
+    this.buffer.push({ item, lane });
+    return true;
+  }
+
+  override canAccept(): boolean {
+    return this.buffer.length < BALANCE.splitterBuffer;
+  }
+
+  override insert(item: string, from?: Entity): boolean {
+    return this.accept(item, from ? dropLane(this.dir, from.dir) : 1);
+  }
+
+  /** Output directions for an item, in round-robin order. */
+  outputs(item: string): number[] {
+    const front = this.dir;
+    const sides = [leftOf(this.dir), rightOf(this.dir)];
+    if (this.filter) return item === this.filter ? [front] : sides;
+    return [front, ...sides];
+  }
+
+  override update(sim: Sim) {
+    const head = this.buffer[0];
+    if (!head) {
+      this.status = 'idle';
+      return;
+    }
+    const dirs = this.outputs(head.item);
+    for (let k = 0; k < dirs.length; k++) {
+      const i = (this.next + k) % dirs.length;
+      const d = dirs[i];
+      if (feed(sim, sim.entityAt(this.x + DX[d], this.y + DY[d]), head.item, head.lane, d)) {
+        this.buffer.shift();
+        this.next = (i + 1) % dirs.length;
+        this.status = 'working';
+        return;
+      }
+    }
+    this.status = 'blocked';
   }
 
   override contents() {
     const bag: Record<string, number> = {};
-    for (const it of this.items) addTo(bag, it.item, 1);
+    for (const b of this.buffer) addTo(bag, b.item, 1);
     return bag;
+  }
+  override serialize() {
+    return { ...super.serialize(), buffer: this.buffer, next: this.next, filter: this.filter };
+  }
+  override load(d: Record<string, any>) {
+    this.buffer = d.buffer ?? [];
+    this.next = d.next ?? 0;
+    this.filter = d.filter ?? null;
+  }
+}
+
+// ---------------------------------------------------------------- Underground belt
+
+/**
+ * Underground belt half. The entrance ('in') carries items over the whole span
+ * (pos 0 .. distance+1) and hands them to whatever is in front of its paired exit.
+ */
+export class Underground extends LaneTrack {
+  readonly type = 'underground';
+  mode: 'in' | 'out' = 'in';
+  partner: number | null = null;
+
+  partnerEntity(sim: Sim | null): Underground | null {
+    if (this.partner === null || !sim) return null;
+    const p = sim.entityById(this.partner);
+    return p instanceof Underground ? p : null;
+  }
+
+  /** Track length in tiles from the entrance's back edge to the exit's front edge. */
+  span(sim: Sim | null): number {
+    const p = this.partnerEntity(sim);
+    if (!p) return 1;
+    return Math.abs(p.x - this.x) + Math.abs(p.y - this.y) + 1;
+  }
+
+  override update(sim: Sim) {
+    if (this.mode === 'out') {
+      this.status = this.partnerEntity(sim) ? 'working' : 'idle';
+      return;
+    }
+    const exit = this.partnerEntity(sim);
+    if (this.items.length === 0) {
+      this.status = 'idle';
+      return;
+    }
+    const end = this.span(sim);
+    const ready = this.advance(end);
+    if (!exit) {
+      this.status = 'blocked';
+      return;
+    }
+    const target = sim.entityAt(exit.x + DX[this.dir], exit.y + DY[this.dir]);
+    for (const it of ready) if (feed(sim, target, it.item, it.lane, this.dir)) this.removeItem(it);
+    this.status = 'working';
   }
 
   override serialize() {
-    return { ...super.serialize(), items: this.items.map((i) => [i.item, i.pos]) };
+    return { ...super.serialize(), mode: this.mode, partner: this.partner };
   }
   override load(d: Record<string, any>) {
-    this.items = ((d.items ?? []) as [string, number][]).map(([item, pos]) => ({ item, pos }));
+    super.load(d);
+    this.mode = d.mode === 'out' ? 'out' : 'in';
+    this.partner = d.partner ?? null;
   }
 }
 
@@ -276,7 +500,7 @@ export class Inserter extends Entity {
         this.status = 'idle';
         return;
       }
-      const item = src.takeOutput((i) => dst.canAccept(i));
+      const item = src.takeOutput((i) => dst.canAccept(i, this));
       if (!item) {
         this.status = 'idle';
         return;
@@ -295,7 +519,7 @@ export class Inserter extends Entity {
         return;
       }
       const dst = sim.entityAt(fx, fy);
-      if (dst && this.held && dst.insert(this.held)) {
+      if (dst && this.held && dst.insert(this.held, this)) {
         this.held = null;
         this.phase = 2;
         this.timer = this.swingTicks;
@@ -427,7 +651,7 @@ export abstract class MiningDrill extends Entity {
     if (!this.out) return true;
     const [ox, oy] = this.outputTile();
     const target = sim.entityAt(ox, oy);
-    if (target && target !== this && target.insert(this.out)) {
+    if (target && target !== this && target.insert(this.out, this)) {
       this.out = null;
       return true;
     }
@@ -847,6 +1071,8 @@ export class Lab extends Entity {
 
 const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Dir) => Entity> = {
   belt: Belt,
+  splitter: Splitter,
+  underground: Underground,
   inserter: Inserter,
   'fast-inserter': FastInserter,
   chest: Chest,

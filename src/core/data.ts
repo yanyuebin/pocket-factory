@@ -5,6 +5,8 @@ export const TPS = 60;
 
 export type EntityType =
   | 'belt'
+  | 'splitter'
+  | 'underground'
   | 'inserter'
   | 'fast-inserter'
   | 'chest'
@@ -46,6 +48,8 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'red-science', name: '自动化研究包', short: '红', color: '#d8433a', stack: 200, shape: 'part' },
   { id: 'green-science', name: '物流研究包', short: '绿', color: '#8fd13f', stack: 200, shape: 'part' },
   { id: 'belt', name: '传送带', short: '带', color: '#e6c13a', stack: 100, shape: 'building', place: 'belt' },
+  { id: 'splitter', name: '分流器', short: '分', color: '#d9a82a', stack: 50, shape: 'building', place: 'splitter' },
+  { id: 'underground', name: '地下传送带', short: '地', color: '#b8952a', stack: 50, shape: 'building', place: 'underground' },
   { id: 'inserter', name: '机械臂', short: '臂', color: '#e0a030', stack: 50, shape: 'building', place: 'inserter' },
   { id: 'fast-inserter', name: '快速机械臂', short: '快', color: '#3a8ee0', stack: 50, shape: 'building', place: 'fast-inserter' },
   { id: 'chest', name: '铁箱', short: '箱', color: '#8a8f95', stack: 50, shape: 'building', place: 'chest' },
@@ -81,6 +85,8 @@ export interface EntityDef {
 
 export const ENTITIES: Record<EntityType, EntityDef> = {
   belt: { type: 'belt', name: '传送带', size: 1, rotatable: true },
+  splitter: { type: 'splitter', name: '分流器', size: 1, rotatable: true },
+  underground: { type: 'underground', name: '地下传送带', size: 1, rotatable: true },
   inserter: { type: 'inserter', name: '机械臂', size: 1, rotatable: true },
   'fast-inserter': { type: 'fast-inserter', name: '快速机械臂', size: 1, rotatable: true, power: 'consumer' },
   chest: { type: 'chest', name: '铁箱', size: 1, rotatable: false },
@@ -97,6 +103,8 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
 
 export const BUILD_ORDER: EntityType[] = [
   'belt',
+  'underground',
+  'splitter',
   'inserter',
   'fast-inserter',
   'burner-drill',
@@ -135,6 +143,8 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('red-science', '自动化研究包', 'craft', 5, { 'copper-plate': 1, 'iron-gear': 1 }, { 'red-science': 1 }),
     R('green-science', '物流研究包', 'craft', 6, { inserter: 1, belt: 1 }, { 'green-science': 1 }),
     R('belt', '传送带', 'craft', 0.5, { 'iron-gear': 1, 'iron-plate': 1 }, { belt: 2 }),
+    R('splitter', '分流器', 'craft', 1, { circuit: 5, 'iron-plate': 5, belt: 4 }, { splitter: 1 }),
+    R('underground', '地下传送带', 'craft', 1, { 'iron-plate': 10, belt: 5 }, { underground: 2 }),
     R('inserter', '机械臂', 'craft', 0.5, { circuit: 1, 'iron-gear': 1, 'iron-plate': 1 }, { inserter: 1 }),
     R('fast-inserter', '快速机械臂', 'craft', 0.5, { circuit: 2, 'iron-plate': 2, inserter: 1 }, { 'fast-inserter': 1 }),
     R('chest', '铁箱', 'craft', 0.5, { 'iron-plate': 8 }, { chest: 1 }),
@@ -190,6 +200,7 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
   (
     [
       { id: 'electric-mining', name: '电力采矿', desc: '解锁电力采矿机（3x3，开采 5x5 范围）', packs: { 'red-science': 1 }, count: 10, time: 10, prereq: [], unlocks: ['electric-drill'] },
+      { id: 'logistics', name: '物流学', desc: '解锁地下传送带（最远 5 格）和分流器（三向轮流分配，可设过滤）', packs: { 'red-science': 1 }, count: 20, time: 10, prereq: [], unlocks: ['underground', 'splitter'] },
       { id: 'fast-inserter', name: '快速机械臂', desc: '解锁快速机械臂（速度 3 倍，需要电力）', packs: { 'red-science': 1 }, count: 20, time: 10, prereq: [], unlocks: ['fast-inserter'] },
       { id: 'steel-processing', name: '钢材冶炼', desc: '石炉可将 5 铁板炼成 1 钢材；解锁钢箱（32 格）', packs: { 'red-science': 1 }, count: 30, time: 10, prereq: [], unlocks: ['steel-plate', 'steel-chest'] },
       { id: 'logistic-science', name: '物流研究包', desc: '解锁物流研究包', packs: { 'red-science': 1 }, count: 40, time: 10, prereq: [], unlocks: ['green-science'] },
@@ -202,6 +213,12 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
 export const BALANCE = {
   beltSpeed: 1.875 / TPS, // tiles per tick
   beltSpacing: 0.25,
+  /** Max distance from an underground entrance to its exit (4 tiles in between). */
+  undergroundRange: 5,
+  splitterBuffer: 2,
+  /** Ticks between construction-drone builds of ghosts. */
+  ghostBuildTicks: 6,
+  maxBlueprints: 12,
   inserterSwingTicks: 36,
   fastInserterSwingTicks: 12,
   fastInserterPower: 46e3,
@@ -247,6 +264,7 @@ export const GOALS: Goal[] = [
   { item: 'generator', count: 1, text: '制造燃煤发电机，用电线杆连上组装机' },
   { item: 'red-science', count: 10, text: '生产 10 个自动化研究包' },
   { tech: 'electric-mining', text: '在研究中心完成研究：电力采矿' },
+  { tech: 'logistics', text: '完成研究：物流学（地下传送带、分流器）' },
   { item: 'iron-plate', count: 1000, text: '累计生产 1000 块铁板' },
   { tech: 'logistic-science', text: '完成研究：物流研究包' },
   { item: 'circuit', count: 500, text: '累计生产 500 块电路板' },

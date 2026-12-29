@@ -166,6 +166,18 @@ button:active {
   font-size: 12px;
 }
 
+.chip button.ok {
+  background: #2f6b34;
+}
+
+.card.bp .row {
+  margin-top: 6px;
+}
+
+.card.bp .wide {
+  padding: 7px;
+}
+
 /* ------------------------------------------------------------ toasts */
 
 #toasts {

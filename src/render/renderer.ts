@@ -1,6 +1,7 @@
 import { BALANCE, DX, DY, ENTITIES, ITEMS, RECIPES, RESOURCE_COLORS } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
-import { Assembler, Belt, BurnerDrill, Entity, Furnace, Generator, Inserter, Lab, MiningDrill } from '../core/entities';
+import type { Blueprint } from '../core/blueprint';
+import { Assembler, Belt, BurnerDrill, Entity, Furnace, Generator, Inserter, Lab, MiningDrill, Splitter, Underground } from '../core/entities';
 import type { Game } from '../core/game';
 import { hash2 } from '../core/noise';
 
@@ -33,6 +34,10 @@ export interface Overlay {
   deleteMode: boolean;
   /** Show pole supply areas (while placing electric buildings). */
   showPower: boolean;
+  /** Blueprint being positioned for pasting (top-left in tiles). */
+  bpPreview: { bp: Blueprint; x: number; y: number } | null;
+  /** Rectangle being dragged out to create a blueprint. */
+  selectRect: { x0: number; y0: number; x1: number; y1: number } | null;
 }
 
 const STATUS_COLOR: Record<string, string> = {
@@ -92,11 +97,14 @@ export class Renderer {
     }
     if (overlay.showPower) this.drawCoverage(visible, overlay);
     for (const e of visible) if (e instanceof Belt) this.drawBelt(e, g.tick);
+    for (const e of visible) if (e instanceof Splitter) this.drawSplitter(e, g.tick);
+    for (const e of visible) if (e instanceof Underground) this.drawUnderground(e, g, g.tick);
     for (const e of visible) if (e instanceof Belt) this.drawBeltItems(e);
-    for (const e of visible) if (!(e instanceof Belt) && !(e instanceof Inserter) && e.type !== 'pole') this.drawMachine(e, g.tick);
+    for (const e of visible) if (!(e instanceof Belt) && !(e instanceof Inserter) && !(e instanceof Splitter) && !(e instanceof Underground) && e.type !== 'pole') this.drawMachine(e, g.tick);
     for (const e of visible) if (e instanceof Inserter) this.drawInserter(e);
     for (const e of visible) if (e.type === 'pole') this.drawPole(e);
     this.drawWires(g, x0, y0, x1, y1);
+    this.drawGhosts(g, x0, y0, x1, y1);
 
     if (g.manual) {
       ctx.strokeStyle = '#ffd24d';
@@ -124,9 +132,24 @@ export class Renderer {
         ctx.setLineDash([]);
       }
       if (e.type === 'pole') this.drawSupplyArea(e.x, e.y, 'rgba(77,210,255,0.18)');
+      if (e instanceof Underground) {
+        const p = e.partnerEntity(g);
+        if (p) {
+          ctx.strokeStyle = 'rgba(77,210,255,0.8)';
+          ctx.setLineDash([0.15, 0.1]);
+          ctx.strokeRect(p.x + 0.04, p.y + 0.04, 0.92, 0.92);
+          ctx.beginPath();
+          ctx.moveTo(e.x + 0.5, e.y + 0.5);
+          ctx.lineTo(p.x + 0.5, p.y + 0.5);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
     }
 
     if (overlay.ghost) this.drawGhost(overlay.ghost);
+    if (overlay.bpPreview) this.drawBlueprintPreview(g, overlay.bpPreview);
+    if (overlay.selectRect) this.drawSelectRect(overlay.selectRect);
   }
 
   // ---------------------------------------------------------------- power
@@ -251,13 +274,56 @@ export class Renderer {
 
   // ---------------------------------------------------------------- belts
 
+  /** World position of a belt item (handles lanes and curves). */
+  private beltPoint(x: number, y: number, dir: number, curve: number | null, pos: number, lane: number): [number, number] {
+    const cx = x + 0.5;
+    const cy = y + 0.5;
+    let px: number;
+    let py: number;
+    let tx: number;
+    let ty: number;
+    if (curve === null) {
+      px = cx + DX[dir] * (pos - 0.5);
+      py = cy + DY[dir] * (pos - 0.5);
+      tx = DX[dir];
+      ty = DY[dir];
+    } else {
+      // Quadratic Bezier from the entry edge, through the centre, to the exit edge.
+      const p0x = cx + DX[curve] * 0.5;
+      const p0y = cy + DY[curve] * 0.5;
+      const p2x = cx + DX[dir] * 0.5;
+      const p2y = cy + DY[dir] * 0.5;
+      const t = pos;
+      const u = 1 - t;
+      px = u * u * p0x + 2 * u * t * cx + t * t * p2x;
+      py = u * u * p0y + 2 * u * t * cy + t * t * p2y;
+      tx = 2 * u * (cx - p0x) + 2 * t * (p2x - cx);
+      ty = 2 * u * (cy - p0y) + 2 * t * (p2y - cy);
+      const len = Math.hypot(tx, ty) || 1;
+      tx /= len;
+      ty /= len;
+    }
+    // Left normal of the travel direction (y points down).
+    const off = lane === 0 ? 0.22 : -0.22;
+    return [px + ty * off, py - tx * off];
+  }
+
   private drawBelt(b: Belt, tick: number) {
     const ctx = this.ctx;
     ctx.fillStyle = '#3a3a3e';
     ctx.fillRect(b.x + 0.05, b.y + 0.05, 0.9, 0.9);
+    if (b.curve !== null) {
+      this.drawCurve(b, tick);
+      return;
+    }
+    this.drawBeltBody(b.x, b.y, b.dir, tick);
+  }
+
+  private drawBeltBody(x: number, y: number, dir: number, tick: number) {
+    const ctx = this.ctx;
     ctx.save();
-    ctx.translate(b.x + 0.5, b.y + 0.5);
-    ctx.rotate((b.dir * Math.PI) / 2);
+    ctx.translate(x + 0.5, y + 0.5);
+    ctx.rotate((dir * Math.PI) / 2);
     // Local frame: belt moves toward -y.
     ctx.fillStyle = '#d4ad2e';
     ctx.fillRect(-0.45, -0.5, 0.08, 1);
@@ -277,12 +343,141 @@ export class Renderer {
     ctx.restore();
   }
 
+  private drawCurve(b: Belt, tick: number) {
+    const ctx = this.ctx;
+    const side = b.curve!;
+    // Pivot = tile corner shared by the entry side and the exit side.
+    const kx = b.x + 0.5 + (DX[side] + DX[b.dir]) * 0.5;
+    const ky = b.y + 0.5 + (DY[side] + DY[b.dir]) * 0.5;
+    const a0 = Math.atan2(b.y + 0.5 + DY[side] * 0.5 - ky, b.x + 0.5 + DX[side] * 0.5 - kx);
+    const a1 = Math.atan2(b.y + 0.5 + DY[b.dir] * 0.5 - ky, b.x + 0.5 + DX[b.dir] * 0.5 - kx);
+    let delta = a1 - a0;
+    while (delta > Math.PI) delta -= 2 * Math.PI;
+    while (delta < -Math.PI) delta += 2 * Math.PI;
+    const ccw = delta < 0;
+    ctx.strokeStyle = '#d4ad2e';
+    ctx.lineWidth = 0.08;
+    for (const r of [0.09, 0.91]) {
+      ctx.beginPath();
+      ctx.arc(kx, ky, r, a0, a1, ccw);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(230,193,58,0.55)';
+    ctx.lineWidth = 0.06;
+    ctx.setLineDash([0.12, 0.13]);
+    ctx.lineDashOffset = -((tick * 1.875) / 60) % 0.25;
+    ctx.beginPath();
+    ctx.arc(kx, ky, 0.5, a0, a1, ccw);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+  }
+
   private drawBeltItems(b: Belt) {
     for (const it of b.items) {
-      const px = b.x + 0.5 + DX[b.dir] * (it.pos - 0.5);
-      const py = b.y + 0.5 + DY[b.dir] * (it.pos - 0.5);
-      this.drawItem(it.item, px, py, 0.17);
+      const [px, py] = this.beltPoint(b.x, b.y, b.dir, b.curve, it.pos, it.lane);
+      this.drawItem(it.item, px, py, 0.15);
     }
+  }
+
+  private drawSplitter(e: Splitter, tick: number) {
+    const ctx = this.ctx;
+    ctx.fillStyle = '#3a3a3e';
+    ctx.fillRect(e.x + 0.05, e.y + 0.05, 0.9, 0.9);
+    this.drawBeltBody(e.x, e.y, e.dir, tick);
+    ctx.fillStyle = '#6b5521';
+    ctx.fillRect(e.x + 0.18, e.y + 0.18, 0.64, 0.64);
+    const cx = e.x + 0.5;
+    const cy = e.y + 0.5;
+    const dirs = [e.dir, (e.dir + 1) % 4, (e.dir + 3) % 4];
+    dirs.forEach((d, i) => this.arrow(cx + DX[d] * 0.3, cy + DY[d] * 0.3, d as Dir, i === 0 ? '#ffd24d' : '#e0b84a'));
+    if (e.filter) this.drawItem(e.filter, cx, cy, 0.14);
+    for (const b of e.buffer.slice(0, 1)) if (!e.filter) this.drawItem(b.item, cx, cy, 0.12);
+  }
+
+  private drawUnderground(e: Underground, g: Game, tick: number) {
+    const ctx = this.ctx;
+    ctx.fillStyle = '#3a3a3e';
+    ctx.fillRect(e.x + 0.05, e.y + 0.05, 0.9, 0.9);
+    this.drawBeltBody(e.x, e.y, e.dir, tick);
+    // Hood over the half that leads underground.
+    const hoodDir = e.mode === 'in' ? e.dir : (e.dir + 2) % 4;
+    ctx.save();
+    ctx.translate(e.x + 0.5, e.y + 0.5);
+    ctx.rotate((hoodDir * Math.PI) / 2);
+    ctx.fillStyle = '#4b4338';
+    ctx.fillRect(-0.48, -0.5, 0.96, 0.5);
+    ctx.fillStyle = '#1b1814';
+    ctx.fillRect(-0.36, -0.02, 0.72, 0.1);
+    ctx.restore();
+    if (e.mode === 'in') {
+      const span = e.span(g);
+      const exit = e.partnerEntity(g);
+      for (const it of e.items) {
+        if (it.pos < 0.5) {
+          const [px, py] = this.beltPoint(e.x, e.y, e.dir, null, it.pos, it.lane);
+          this.drawItem(it.item, px, py, 0.15);
+        } else if (exit && it.pos > span - 0.5) {
+          const [px, py] = this.beltPoint(exit.x, exit.y, e.dir, null, it.pos - (span - 1), it.lane);
+          this.drawItem(it.item, px, py, 0.15);
+        }
+      }
+    }
+    if (e.partner === null) this.bolt(e.x + 0.78, e.y + 0.24, '#ff8a3d');
+  }
+
+  /** Planned building (ghost) or blueprint preview entry. */
+  private drawPlanned(type: EntityType, x: number, y: number, dir: Dir, color: string) {
+    const ctx = this.ctx;
+    const def = ENTITIES[type];
+    const s = def.size;
+    ctx.fillStyle = color;
+    ctx.fillRect(x + 0.06, y + 0.06, s - 0.12, s - 0.12);
+    ctx.strokeStyle = 'rgba(180,230,255,0.7)';
+    ctx.lineWidth = 0.04;
+    ctx.setLineDash([0.12, 0.08]);
+    ctx.strokeRect(x + 0.06, y + 0.06, s - 0.12, s - 0.12);
+    ctx.setLineDash([]);
+    if (def.rotatable) this.arrow(x + s / 2, y + s / 2, dir, 'rgba(220,240,255,0.85)');
+    else this.drawItem(type, x + s / 2, y + s / 2, 0.18 * Math.min(s, 2));
+  }
+
+  private drawGhosts(g: Game, x0: number, y0: number, x1: number, y1: number) {
+    for (const gh of g.ghosts) {
+      if (gh.x > x1 || gh.y > y1 || gh.x + 3 < x0 || gh.y + 3 < y0) continue;
+      const have = g.player.count(gh.type) > 0;
+      this.drawPlanned(gh.type, gh.x, gh.y, gh.dir, have ? 'rgba(77,170,255,0.30)' : 'rgba(140,140,170,0.25)');
+    }
+  }
+
+  private drawBlueprintPreview(g: Game, p: NonNullable<Overlay['bpPreview']>) {
+    for (const e of p.bp.entities) {
+      const x = p.x + e.x;
+      const y = p.y + e.y;
+      let ok = true;
+      const s = ENTITIES[e.type].size;
+      for (let dy = 0; dy < s && ok; dy++) for (let dx = 0; dx < s && ok; dx++) if (g.entityAt(x + dx, y + dy)) ok = false;
+      this.drawPlanned(e.type, x, y, e.dir, ok ? 'rgba(90,220,120,0.35)' : 'rgba(255,90,90,0.35)');
+    }
+    const ctx = this.ctx;
+    ctx.strokeStyle = 'rgba(90,220,120,0.9)';
+    ctx.lineWidth = 0.06;
+    ctx.strokeRect(p.x, p.y, p.bp.w, p.bp.h);
+  }
+
+  private drawSelectRect(r: NonNullable<Overlay['selectRect']>) {
+    const ctx = this.ctx;
+    const x = Math.min(r.x0, r.x1);
+    const y = Math.min(r.y0, r.y1);
+    const w = Math.abs(r.x1 - r.x0) + 1;
+    const h = Math.abs(r.y1 - r.y0) + 1;
+    ctx.fillStyle = 'rgba(90,220,120,0.15)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(90,220,120,0.95)';
+    ctx.lineWidth = 0.06;
+    ctx.setLineDash([0.2, 0.12]);
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
   }
 
   drawItem(id: string, cx: number, cy: number, r: number) {

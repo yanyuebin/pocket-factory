@@ -1,5 +1,7 @@
 import { BALANCE, BUILD_ORDER, CRAFT_RECIPES, ENTITIES, GOALS, ITEMS, RECIPES, TECHS } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
+import { bpCost, rotateBlueprint } from '../core/blueprint';
+import type { Blueprint } from '../core/blueprint';
 import {
   Assembler,
   Belt,
@@ -11,14 +13,26 @@ import {
   Lab,
   MiningDrill,
   BurnerDrill,
+  Splitter,
+  Underground,
   STATUS_TEXT,
 } from '../core/entities';
 import { Game } from '../core/game';
 import type { InputHandlers } from '../input/input';
 import type { Overlay } from '../render/renderer';
 
-export type Tool = { kind: 'hand' } | { kind: 'build'; type: EntityType } | { kind: 'delete' };
-type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research';
+export type Tool =
+  | { kind: 'hand' }
+  | { kind: 'build'; type: EntityType }
+  | { kind: 'delete' }
+  | { kind: 'bp-select' }
+  | { kind: 'paste'; bp: Blueprint };
+type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research' | 'blueprints';
+
+/** 1x1 buildings that can be laid continuously by dragging. */
+const DRAG_TYPES = new Set<EntityType>(['belt', 'inserter', 'fast-inserter']);
+/** Items offered as splitter filters. */
+const FILTER_ITEMS = ['coal', 'stone', 'iron-ore', 'copper-ore', 'iron-plate', 'copper-plate', 'steel-plate', 'iron-gear', 'copper-cable', 'circuit', 'red-science', 'green-science'];
 
 export interface HudActions {
   save(): void;
@@ -29,6 +43,8 @@ const DIR_NAMES = ['↑', '→', '↓', '←'];
 
 const TOOL_LABEL: Record<EntityType, string> = {
   belt: '传送带',
+  splitter: '分流器',
+  underground: '地下带',
   inserter: '机械臂',
   'fast-inserter': '快速臂',
   'burner-drill': '燃料钻',
@@ -70,7 +86,7 @@ export class Hud {
   dir: Dir = 1;
   panel: Panel = 'none';
   selected: Entity | null = null;
-  overlay: Overlay = { ghost: null, selected: null, deleteMode: false, showPower: false };
+  overlay: Overlay = { ghost: null, selected: null, deleteMode: false, showPower: false, bpPreview: null, selectRect: null };
 
   private top: HTMLElement;
   private status: HTMLElement;
@@ -119,11 +135,21 @@ export class Hud {
   setTool(tool: Tool) {
     this.tool = tool;
     this.overlay.deleteMode = tool.kind === 'delete';
+    this.overlay.selectRect = null;
+    if (tool.kind !== 'paste') this.overlay.bpPreview = null;
     if (tool.kind !== 'hand' && this.panel !== 'none') this.closePanel();
     this.refresh(true);
   }
 
   rotateTool() {
+    const t = this.tool;
+    if (t.kind === 'paste') {
+      t.bp = rotateBlueprint(t.bp);
+      const p = this.overlay.bpPreview;
+      if (p) this.overlay.bpPreview = { bp: t.bp, x: p.x, y: p.y };
+      this.refresh(true);
+      return;
+    }
     if (this.selected && this.panel === 'entity' && ENTITIES[this.selected.type].rotatable) {
       this.game().rotate(this.selected);
       return;
@@ -161,18 +187,35 @@ export class Hud {
     onTap: (wx, wy) => this.tap(Math.floor(wx), Math.floor(wy)),
     onDragStart: (wx, wy) => {
       const t = this.tool;
-      const drag = t.kind === 'delete' || (t.kind === 'build' && ENTITIES[t.type].size === 1);
-      if (!drag) return false;
       const tx = Math.floor(wx);
       const ty = Math.floor(wy);
+      if (t.kind === 'bp-select') {
+        this.overlay.selectRect = { x0: tx, y0: ty, x1: tx, y1: ty };
+        return true;
+      }
+      if (t.kind === 'paste') {
+        this.movePreview(tx, ty);
+        return true;
+      }
+      const drag = t.kind === 'delete' || (t.kind === 'build' && DRAG_TYPES.has(t.type));
+      if (!drag) return false;
       this.dragLast = [tx, ty];
       this.applyDragAt(tx, ty, null);
       return true;
     },
     onDragMove: (wx, wy) => {
-      if (!this.dragLast) return;
       const tx = Math.floor(wx);
       const ty = Math.floor(wy);
+      if (this.overlay.selectRect) {
+        this.overlay.selectRect.x1 = tx;
+        this.overlay.selectRect.y1 = ty;
+        return;
+      }
+      if (this.tool.kind === 'paste') {
+        this.movePreview(tx, ty);
+        return;
+      }
+      if (!this.dragLast) return;
       // Walk tile by tile so fast swipes leave no gaps.
       while (this.dragLast && (this.dragLast[0] !== tx || this.dragLast[1] !== ty)) {
         const [lx, ly]: [number, number] = this.dragLast;
@@ -191,10 +234,32 @@ export class Hud {
     onDragEnd: () => {
       this.dragLast = null;
       this.overlay.ghost = null;
+      const r = this.overlay.selectRect;
+      if (r) {
+        this.overlay.selectRect = null;
+        this.finishSelection(r.x0, r.y0, r.x1, r.y1);
+      }
     },
     onPress: (wx, wy) => this.updateGhost(Math.floor(wx), Math.floor(wy)),
     onRelease: () => (this.overlay.ghost = null),
   };
+
+  private movePreview(tx: number, ty: number) {
+    if (this.tool.kind !== 'paste') return;
+    const bp = this.tool.bp;
+    this.overlay.bpPreview = { bp, x: tx - Math.floor(bp.w / 2), y: ty - Math.floor(bp.h / 2) };
+    this.refresh(false);
+  }
+
+  private finishSelection(x0: number, y0: number, x1: number, y1: number) {
+    const bp = this.game().createBlueprint(x0, y0, x1, y1);
+    if (!bp) {
+      this.toast('框选区域内没有建筑');
+      return;
+    }
+    this.toast(`已保存${bp.name}（${bp.w}x${bp.h}，${bp.entities.length} 个建筑）。点击或拖动地图摆放，然后点 ✔ 放置`);
+    this.setTool({ kind: 'paste', bp });
+  }
 
   private updateGhost(tx: number, ty: number) {
     const t = this.tool;
@@ -215,6 +280,8 @@ export class Hud {
     if (t.kind === 'delete') {
       const e = g.entityAt(tx, ty);
       if (e) g.remove(e);
+      const gh = g.ghostAt(tx, ty);
+      if (gh) g.removeGhost(gh);
       return;
     }
     if (t.kind !== 'build') return;
@@ -240,15 +307,26 @@ export class Hud {
     const g = this.game();
     const t = this.tool;
     const e = g.entityAt(tx, ty);
+    if (t.kind === 'paste') {
+      this.movePreview(tx, ty);
+      return;
+    }
+    if (t.kind === 'bp-select') {
+      this.finishSelection(tx, ty, tx, ty);
+      return;
+    }
     if (t.kind === 'delete') {
       if (e) {
         g.remove(e);
         this.toast(`已拆除 ${ENTITIES[e.type].name}`);
+      } else {
+        const gh = g.ghostAt(tx, ty);
+        if (gh) g.removeGhost(gh);
       }
       return;
     }
     if (t.kind === 'build') {
-      if (e && e.type === t.type && ENTITIES[t.type].rotatable) {
+      if (e && e.type === t.type && ENTITIES[t.type].rotatable && !(e instanceof Underground)) {
         g.rotate(e);
         this.dir = e.dir;
         return;
@@ -260,7 +338,10 @@ export class Hud {
       const [x, y] = Game.anchor(t.type, tx, ty);
       const res = g.place(t.type, x, y, this.dir);
       if (typeof res === 'string') this.toast(res);
-      else if (g.player.count(t.type) === 0) this.setTool({ kind: 'hand' });
+      else {
+        if (res instanceof Underground) this.toast(res.mode === 'in' ? '地下传送带入口：在前方 5 格内再放一个作为出口' : '地下传送带出口已连接');
+        if (g.player.count(t.type) === 0) this.setTool({ kind: 'hand' });
+      }
       return;
     }
     if (e) {
@@ -376,6 +457,58 @@ export class Hud {
         if (data.id === g.research) g.setResearch(null);
         else if (g.setResearch(data.id!)) this.toast(`开始研究：${TECHS[data.id!].name}（需要研究中心和研究包）`);
         break;
+      case 'open-bp':
+        this.panel = this.panel === 'blueprints' ? 'none' : 'blueprints';
+        this.selected = null;
+        this.overlay.selected = null;
+        break;
+      case 'bp-select':
+        this.setTool({ kind: 'bp-select' });
+        this.toast('单指拖动框选要复制的区域（双指可平移）');
+        return;
+      case 'bp-use': {
+        const bp = g.blueprints.find((b) => b.id === Number(data.id));
+        if (bp) {
+          this.setTool({ kind: 'paste', bp });
+          this.toast('点击或拖动地图摆放蓝图，然后点 ✔ 放置');
+        }
+        return;
+      }
+      case 'bp-delete':
+        g.deleteBlueprint(Number(data.id));
+        break;
+      case 'bp-confirm': {
+        const p = this.overlay.bpPreview;
+        if (!p) {
+          this.toast('先点击地图选择放置位置');
+          break;
+        }
+        const r = g.pasteBlueprint(p.bp, p.x, p.y);
+        this.toast(`已放置 ${r.placed} 个虚影${r.skipped ? `，${r.skipped} 个位置被占用` : ''}。建造无人机会用背包里的物品自动建造`);
+        break;
+      }
+      case 'bp-cancel':
+        this.setTool({ kind: 'hand' });
+        return;
+      case 'ghosts-cancel':
+        g.cancelGhosts();
+        break;
+      case 'ghosts-craft': {
+        let queued = 0;
+        for (const [id, n] of Object.entries(g.ghostNeeds())) {
+          const missing = n - g.player.count(id);
+          if (missing <= 0) continue;
+          const r = RECIPES[id];
+          const times = Math.ceil(missing / (r?.out[id] ?? 1));
+          const can = g.craftableCount(id, times);
+          if (can > 0 && g.craft(id, can)) queued += can;
+        }
+        this.toast(queued ? `已加入 ${queued} 个制造任务` : '材料不足，无法制造缺少的物品');
+        break;
+      }
+      case 'filter':
+        if (e instanceof Splitter) g.setFilter(e, data.item && data.item !== e.filter ? data.item : null);
+        break;
       case 'save':
         this.actions.save();
         this.toast('已保存');
@@ -458,6 +591,16 @@ export class Hud {
       html += `<div class="chip">🔨 ${icon(out)} 队列 ${g.craftQueue.length}<div class="bar small" data-bar="craft"><i></i></div>
         <button data-act="cancel-craft">取消</button></div>`;
     }
+    const t = this.tool;
+    if (t.kind === 'paste') {
+      html += `<div class="chip">📋 ${esc(t.bp.name)} ${t.bp.w}x${t.bp.h}
+        <button data-act="rotate">⟳</button><button class="ok" data-act="bp-confirm">✔ 放置</button><button data-act="bp-cancel">✕</button></div>`;
+    } else if (t.kind === 'bp-select') {
+      html += `<div class="chip">⬚ 拖动框选要复制的区域 <button data-act="bp-cancel">✕</button></div>`;
+    }
+    if (g.ghosts.length) {
+      html += `<div class="chip">🛸 待建 ${g.ghosts.length} <button data-act="open-bp">查看</button></div>`;
+    }
     return html;
   }
 
@@ -478,6 +621,7 @@ export class Hud {
     }
     html += btn('rotate', `<span class="emoji">⟳</span><small>${DIR_NAMES[this.dir]}</small>`, false);
     html += btn('tool-delete', '<span class="emoji">🗑</span><small>拆除</small>', t.kind === 'delete');
+    html += btn('open-bp', '<span class="emoji">📋</span><small>蓝图</small>', this.panel === 'blueprints' || t.kind === 'paste' || t.kind === 'bp-select');
     html += btn('open-research', `<span class="emoji">🔬</span><small>研究</small>${g.research ? '<b class="badge">…</b>' : ''}`, this.panel === 'research');
     html += btn('open-inv', '<span class="emoji">🎒</span><small>背包</small>', this.panel === 'inventory');
     return html;
@@ -487,8 +631,35 @@ export class Hud {
     if (this.panel === 'inventory') return this.renderInventory(g);
     if (this.panel === 'menu') return this.renderMenu(g);
     if (this.panel === 'research') return this.renderResearch(g);
+    if (this.panel === 'blueprints') return this.renderBlueprints(g);
     if (this.panel === 'entity' && this.selected) return this.renderEntity(g, this.selected);
     return '';
+  }
+
+  private renderBlueprints(g: Game): string {
+    const costHtml = (bag: Record<string, number>) =>
+      Object.entries(bag)
+        .map(([id, n]) => `<span class="stat">${icon(id, 'tiny')}${n}</span>`)
+        .join(' ');
+    let list = '';
+    for (const bp of g.blueprints) {
+      list += `<div class="card bp">
+        <div><b>${esc(bp.name)}</b> <span class="dim">${bp.w}x${bp.h} · ${bp.entities.length} 个建筑</span></div>
+        <div class="stats">${costHtml(bpCost(bp.entities))}</div>
+        <div class="row"><button class="wide" data-act="bp-use" data-id="${bp.id}">使用</button><button class="wide danger" data-act="bp-delete" data-id="${bp.id}">删除</button></div></div>`;
+    }
+    const needs = g.ghostNeeds();
+    const ghosts = g.ghosts.length
+      ? `<div class="section">待建造虚影 ${g.ghosts.length} 个（无人机会从背包取物品自动建造）</div>
+         <div class="stats">${Object.entries(needs)
+           .map(([id, n]) => `<span class="stat">${icon(id, 'tiny')}${Math.min(g.player.count(id), n)}/${n}</span>`)
+           .join(' ')}</div>
+         <div class="row"><button class="wide" data-act="ghosts-craft">🔨 制造缺少的物品</button><button class="wide danger" data-act="ghosts-cancel">取消全部虚影</button></div>`
+      : '';
+    return `${this.head('蓝图', `<span class="dim">${g.blueprints.length}/${BALANCE.maxBlueprints}</span>`)}
+      <div class="row"><button class="wide" data-act="bp-select">⬚ 框选新蓝图</button></div>
+      ${ghosts}
+      <div class="section">蓝图库</div>${list || '<div class="dim">还没有蓝图。点“框选新蓝图”，单指拖动框住一片建筑即可复制。</div>'}`;
   }
 
   private head(title: string, extra = ''): string {
@@ -566,6 +737,8 @@ export class Hud {
         <li>采矿机必须放在矿上，产物从黄色箭头一侧输出，可直接输出到熔炉或传送带。</li>
         <li>⚡ 电力：燃煤发电机烧煤发电；电线杆为周围 5x5 范围供电，相距 7.5 格内的电线杆自动连线。组装机、电力采矿机、快速机械臂、研究中心需要电。</li>
         <li>🔬 研究：在研究面板选择科技，研究中心放入研究包即可研究，完成后解锁新配方。</li>
+        <li>🛤 传送带有左右两条车道；地下传送带先放入口，再在前方 5 格内放出口；分流器把物品轮流分到前/左/右，可设过滤。</li>
+        <li>📋 蓝图：框选一片建筑即可复制，拖动摆放、⟳ 旋转、✔ 放置成虚影，建造无人机会用背包物品自动建好。</li>
         <li>游戏自动保存；离开后回来会补算最多 10 分钟的产量。</li>
       </ul>`;
   }
@@ -584,7 +757,7 @@ export class Hud {
     const def = ENTITIES[e.type];
     const st = `<span class="st st-${e.status}">${STATUS_TEXT[e.status]}</span>`;
     const actions = `<div class="row">
-      ${def.rotatable ? `<button class="wide" data-act="rotate">⟳ 旋转（${DIR_NAMES[e.dir]}）</button>` : ''}
+      ${def.rotatable && !(e instanceof Underground) ? `<button class="wide" data-act="rotate">⟳ 旋转（${DIR_NAMES[e.dir]}）</button>` : ''}
       <button class="wide danger" data-act="remove">拆除</button></div>`;
     let body = '';
 
@@ -637,7 +810,23 @@ export class Hud {
       for (const [id, n] of e.inv.entries()) body += slot(ITEMS[id].name, id, n, 'take', `data-item="${id}"`);
       body += `</div><div class="dim">已用 ${e.inv.usedSlots()}/${e.inv.slots} 格 · 点击物品取出</div>`;
     } else if (e instanceof Belt) {
-      body += `<div class="dim">方向 ${DIR_NAMES[e.dir]} · 上面有 ${e.items.length} 个物品</div>`;
+      const lanes = [0, 1].map((l) => e.items.filter((i) => i.lane === l).length);
+      body += `<div class="dim">方向 ${DIR_NAMES[e.dir]}${e.curve !== null ? '（弯道）' : ''} · 左车道 ${lanes[0]} 个 / 右车道 ${lanes[1]} 个物品</div>
+        <div class="dim">机械臂会把物品放到远端车道；侧面汇入的物品进入近端车道。</div>`;
+    } else if (e instanceof Splitter) {
+      body += `<div class="dim">把输入的物品轮流分配到 前/左/右 三个方向的传送带。设置过滤后：过滤物品只往前，其它物品往左右。</div>
+        <div class="section">过滤物品</div><div class="slots">
+        <button class="slot ${e.filter ? '' : 'sel'}" data-act="filter" data-item=""><span class="ico empty"></span><small>无过滤</small></button>`;
+      for (const id of FILTER_ITEMS) {
+        body += `<button class="slot ${e.filter === id ? 'sel' : ''}" data-act="filter" data-item="${id}">${icon(id)}<small>${esc(ITEMS[id].name)}</small></button>`;
+      }
+      body += '</div>';
+    } else if (e instanceof Underground) {
+      const p = e.partnerEntity(g);
+      body += `<div class="dim">${e.mode === 'in' ? '入口' : '出口'} · 方向 ${DIR_NAMES[e.dir]} · ${
+        p ? `已连接（距离 ${Math.abs(p.x - e.x) + Math.abs(p.y - e.y)} 格）` : `未连接：在${e.mode === 'in' ? '前方' : '后方'} ${BALANCE.undergroundRange} 格内放置同方向的地下传送带`
+      }</div>`;
+      if (e.mode === 'in') body += `<div class="dim">隧道中有 ${e.items.length} 个物品</div>`;
     } else if (e instanceof Inserter) {
       body += `<div class="dim">从背后抓取，放到 ${DIR_NAMES[e.dir]} 方向。${e.held ? `手上：${ITEMS[e.held].name}` : ''}</div>`;
     } else if (e.type === 'pole') {
@@ -646,7 +835,7 @@ export class Hud {
     body += this.renderPower(e);
 
     const accept = g.player.entries().filter(([id]) => e.canAccept(id));
-    if (accept.length && !(e instanceof Belt)) {
+    if (accept.length && !(e instanceof Belt) && !(e instanceof Splitter) && !(e instanceof Underground)) {
       body += `<div class="section">从背包放入（点击放入 5 个）</div><div class="slots">`;
       for (const [id, n] of accept) {
         body += `<div class="put">${slot(ITEMS[id].name, id, n, 'put', `data-item="${id}" data-n="5"`)}

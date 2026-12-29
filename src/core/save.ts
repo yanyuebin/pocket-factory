@@ -1,4 +1,5 @@
 import { ENTITIES, TECHS } from './data';
+import type { Blueprint, BpEntity } from './blueprint';
 import type { Dir, EntityType } from './data';
 import { createEntity } from './entities';
 import { Game } from './game';
@@ -22,6 +23,9 @@ export interface SaveData {
   researched?: string[];
   researchUnits?: Record<string, number>;
   research?: string | null;
+  ghosts?: BpEntity[];
+  blueprints?: Blueprint[];
+  nextBlueprintId?: number;
   camera?: { x: number; y: number; zoom: number };
 }
 
@@ -41,6 +45,9 @@ export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
     researched: [...g.researched],
     researchUnits: g.researchUnits,
     research: g.research,
+    ghosts: g.ghosts,
+    blueprints: g.blueprints,
+    nextBlueprintId: g.nextBlueprintId,
     camera,
   };
 }
@@ -66,6 +73,9 @@ export function deserialize(data: SaveData): Game {
     g.addEntity(e);
   }
   g.nextId = Math.max(g.nextId, data.nextId ?? 1);
+  for (const gh of data.ghosts ?? []) if (ENTITIES[gh.type]) g.placeGhost(gh);
+  g.blueprints = (data.blueprints ?? []).filter((b) => b.entities.every((e) => ENTITIES[e.type]));
+  g.nextBlueprintId = data.nextBlueprintId ?? g.blueprints.length + 1;
   return g;
 }
 
