@@ -1,0 +1,137 @@
+import './ui/style.css';
+import { BALANCE, TPS } from './core/data';
+import { Game } from './core/game';
+import { deserialize, loadFromStorage, SAVE_KEY, saveToStorage } from './core/save';
+import { Input } from './input/input';
+import { Renderer } from './render/renderer';
+import { Hud } from './ui/hud';
+
+const canvas = document.querySelector<HTMLCanvasElement>('#game')!;
+const hudRoot = document.querySelector<HTMLElement>('#hud')!;
+
+let game: Game = Game.create();
+const saved = loadFromStorage(localStorage);
+let restoredCamera: { x: number; y: number; zoom: number } | undefined;
+let offlineTicks = 0;
+if (saved) {
+  try {
+    game = deserialize(saved);
+    restoredCamera = saved.camera;
+    const away = (Date.now() - saved.savedAt) / 1000;
+    offlineTicks = Math.floor(Math.min(Math.max(away, 0), BALANCE.maxOfflineSeconds) * TPS);
+  } catch (err) {
+    console.error('Failed to load save, starting fresh', err);
+  }
+}
+
+const renderer = new Renderer(canvas, () => game);
+const defaultZoom = () => Math.max(22, Math.min(40, Math.min(renderer.camera.w, renderer.camera.h) / 17));
+renderer.camera.setZoom(defaultZoom());
+if (restoredCamera) {
+  renderer.camera.x = restoredCamera.x;
+  renderer.camera.y = restoredCamera.y;
+  renderer.camera.setZoom(restoredCamera.zoom);
+}
+
+function save() {
+  try {
+    const c = renderer.camera;
+    saveToStorage(localStorage, game, { x: c.x, y: c.y, zoom: c.zoom });
+  } catch (err) {
+    console.error('Save failed', err);
+  }
+}
+
+const hud = new Hud(hudRoot, () => game, {
+  save,
+  newGame() {
+    localStorage.removeItem(SAVE_KEY);
+    game = Game.create();
+    renderer.camera.x = 0;
+    renderer.camera.y = 0;
+    renderer.camera.setZoom(defaultZoom());
+    hud.closePanel();
+    hud.setTool({ kind: 'hand' });
+    save();
+  },
+});
+
+new Input(canvas, renderer.camera, hud.handlers);
+
+if (import.meta.env.DEV) {
+  (window as unknown as Record<string, unknown>).pf = { get game() { return game; }, renderer, hud };
+}
+
+window.addEventListener('resize', () => renderer.resize());
+window.addEventListener('orientationchange', () => setTimeout(() => renderer.resize(), 200));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') save();
+});
+window.addEventListener('pagehide', save);
+setInterval(save, 30_000);
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'r' || e.key === 'R') hud.rotateTool();
+  else if (e.key === 'Escape' || e.key === 'q') {
+    hud.setTool({ kind: 'hand' });
+    hud.closePanel();
+  } else if (e.key === 'x' || e.key === 'Delete') hud.setTool({ kind: 'delete' });
+  else if (/^[1-6]$/.test(e.key)) {
+    const types = ['belt', 'inserter', 'burner-drill', 'furnace', 'chest', 'assembler'] as const;
+    hud.setTool({ kind: 'build', type: types[Number(e.key) - 1] });
+  }
+});
+
+/** Fast-forward the simulation for time spent away, in slices so the UI stays responsive. */
+function catchUp(ticks: number, done: () => void) {
+  if (ticks <= 0) return done();
+  const overlay = document.createElement('div');
+  overlay.className = 'catchup';
+  document.body.appendChild(overlay);
+  const total = ticks;
+  const before = { ...game.produced };
+  const step = () => {
+    const end = performance.now() + 30;
+    while (ticks > 0 && performance.now() < end) {
+      game.update();
+      ticks--;
+    }
+    overlay.textContent = `离线期间工厂仍在运转… ${Math.round((1 - ticks / total) * 100)}%`;
+    if (ticks > 0) return void setTimeout(step, 0);
+    overlay.remove();
+    const gained = Object.entries(game.produced)
+      .map(([id, n]) => [id, n - (before[id] ?? 0)] as const)
+      .filter(([, n]) => n > 0);
+    if (gained.length) hud.toast(`离线 ${Math.round(total / TPS / 60)} 分钟，工厂生产了 ${gained.reduce((s, [, n]) => s + n, 0)} 个物品`);
+    done();
+  };
+  step();
+}
+
+let last = performance.now();
+let acc = 0;
+const STEP = 1000 / TPS;
+function frame(now: number) {
+  acc += Math.min(now - last, 250);
+  last = now;
+  let n = 0;
+  while (acc >= STEP && n < 8) {
+    game.update();
+    acc -= STEP;
+    n++;
+  }
+  if (n === 8) acc = 0;
+  renderer.draw(hud.overlay);
+  hud.frame(now);
+  requestAnimationFrame(frame);
+}
+
+catchUp(offlineTicks, () => {
+  if (!saved) hud.toast('欢迎！先点击右下方的石头矿手动采集，或打开 🎒 背包看看');
+  last = performance.now();
+  requestAnimationFrame(frame);
+});
+
+if ('serviceWorker' in navigator && import.meta.env.PROD && location.protocol === 'https:') {
+  navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('SW registration failed', err));
+}

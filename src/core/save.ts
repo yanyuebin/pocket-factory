@@ -1,0 +1,80 @@
+import { ENTITIES } from './data';
+import type { Dir, EntityType } from './data';
+import { createEntity } from './entities';
+import { Game } from './game';
+import type { CraftJob, ManualMine } from './game';
+
+export const SAVE_VERSION = 1;
+export const SAVE_KEY = 'pocket-factory-save-v1';
+
+export interface SaveData {
+  version: number;
+  seed: number;
+  tick: number;
+  nextId: number;
+  savedAt: number;
+  player: Record<string, number>;
+  craftQueue: CraftJob[];
+  manual: ManualMine | null;
+  produced: Record<string, number>;
+  entities: Record<string, unknown>[];
+  mined: [string, number][];
+  camera?: { x: number; y: number; zoom: number };
+}
+
+export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
+  return {
+    version: SAVE_VERSION,
+    seed: g.seed,
+    tick: g.tick,
+    nextId: g.nextId,
+    savedAt: Date.now(),
+    player: g.player.toJSON(),
+    craftQueue: g.craftQueue,
+    manual: g.manual,
+    produced: g.produced,
+    entities: [...g.entities.values()].map((e) => e.serialize()),
+    mined: [...g.world.modified.entries()],
+    camera,
+  };
+}
+
+export function deserialize(data: SaveData): Game {
+  if (data.version !== SAVE_VERSION) throw new Error(`Unsupported save version ${data.version}`);
+  const g = new Game(data.seed);
+  g.world.loadModified(data.mined ?? []);
+  g.tick = data.tick ?? 0;
+  g.player.load(data.player);
+  g.craftQueue = data.craftQueue ?? [];
+  g.manual = data.manual ?? null;
+  g.produced = data.produced ?? {};
+  for (const raw of data.entities ?? []) {
+    const d = raw as { id: number; type: EntityType; x: number; y: number; dir: Dir };
+    if (!ENTITIES[d.type]) continue;
+    const e = createEntity(d.type, d.id, d.x, d.y, d.dir);
+    e.load(raw as Record<string, unknown>);
+    g.addEntity(e);
+  }
+  g.nextId = Math.max(g.nextId, data.nextId ?? 1);
+  return g;
+}
+
+export interface Storage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export function saveToStorage(storage: Storage, g: Game, camera?: SaveData['camera']) {
+  storage.setItem(SAVE_KEY, JSON.stringify(serialize(g, camera)));
+}
+
+export function loadFromStorage(storage: Storage): SaveData | null {
+  const raw = storage.getItem(SAVE_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as SaveData;
+  } catch {
+    return null;
+  }
+}
