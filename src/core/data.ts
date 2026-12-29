@@ -3,7 +3,20 @@ export const DX: readonly number[] = [0, 1, 0, -1];
 export const DY: readonly number[] = [-1, 0, 1, 0];
 export const TPS = 60;
 
-export type EntityType = 'belt' | 'inserter' | 'chest' | 'burner-drill' | 'furnace' | 'assembler';
+export type EntityType =
+  | 'belt'
+  | 'inserter'
+  | 'fast-inserter'
+  | 'chest'
+  | 'steel-chest'
+  | 'burner-drill'
+  | 'electric-drill'
+  | 'furnace'
+  | 'assembler'
+  | 'assembler-2'
+  | 'generator'
+  | 'pole'
+  | 'lab';
 export type ItemShape = 'ore' | 'plate' | 'part' | 'building';
 
 export interface ItemDef {
@@ -26,15 +39,25 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'iron-plate', name: '铁板', short: '铁板', color: '#c3cdd4', stack: 100, shape: 'plate' },
   { id: 'copper-plate', name: '铜板', short: '铜板', color: '#e8945a', stack: 100, shape: 'plate' },
   { id: 'stone-brick', name: '石砖', short: '砖', color: '#cdb48a', stack: 100, shape: 'plate' },
+  { id: 'steel-plate', name: '钢材', short: '钢', color: '#6f7d8a', stack: 100, shape: 'plate' },
   { id: 'iron-gear', name: '齿轮', short: '齿', color: '#8f9ca6', stack: 100, shape: 'part' },
   { id: 'copper-cable', name: '铜线', short: '线', color: '#f4a464', stack: 200, shape: 'part' },
   { id: 'circuit', name: '电路板', short: '电', color: '#3fae4a', stack: 200, shape: 'part' },
+  { id: 'red-science', name: '自动化研究包', short: '红', color: '#d8433a', stack: 200, shape: 'part' },
+  { id: 'green-science', name: '物流研究包', short: '绿', color: '#8fd13f', stack: 200, shape: 'part' },
   { id: 'belt', name: '传送带', short: '带', color: '#e6c13a', stack: 100, shape: 'building', place: 'belt' },
   { id: 'inserter', name: '机械臂', short: '臂', color: '#e0a030', stack: 50, shape: 'building', place: 'inserter' },
+  { id: 'fast-inserter', name: '快速机械臂', short: '快', color: '#3a8ee0', stack: 50, shape: 'building', place: 'fast-inserter' },
   { id: 'chest', name: '铁箱', short: '箱', color: '#8a8f95', stack: 50, shape: 'building', place: 'chest' },
+  { id: 'steel-chest', name: '钢箱', short: '钢箱', color: '#5d6a78', stack: 50, shape: 'building', place: 'steel-chest' },
   { id: 'burner-drill', name: '燃料采矿机', short: '钻', color: '#b08a3a', stack: 50, shape: 'building', place: 'burner-drill' },
+  { id: 'electric-drill', name: '电力采矿机', short: '电钻', color: '#3f7fae', stack: 50, shape: 'building', place: 'electric-drill' },
   { id: 'furnace', name: '石炉', short: '炉', color: '#9b8366', stack: 50, shape: 'building', place: 'furnace' },
   { id: 'assembler', name: '组装机', short: '组', color: '#5f7fa8', stack: 50, shape: 'building', place: 'assembler' },
+  { id: 'assembler-2', name: '组装机 2', short: '组2', color: '#4f8f8a', stack: 50, shape: 'building', place: 'assembler-2' },
+  { id: 'generator', name: '燃煤发电机', short: '发电', color: '#8a5a3a', stack: 20, shape: 'building', place: 'generator' },
+  { id: 'pole', name: '电线杆', short: '杆', color: '#9a7b4f', stack: 50, shape: 'building', place: 'pole' },
+  { id: 'lab', name: '研究中心', short: '研', color: '#5a9ad0', stack: 20, shape: 'building', place: 'lab' },
 ];
 
 export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((d) => [d.id, d]));
@@ -43,24 +66,50 @@ export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((
 export const RESOURCE_ITEMS: readonly (string | null)[] = [null, 'iron-ore', 'copper-ore', 'coal', 'stone'];
 export const RESOURCE_COLORS: readonly string[] = ['', '#4f6d84', '#a65a2c', '#141416', '#8c7c60'];
 
+export type PowerKind = 'consumer' | 'producer' | 'pole';
+
 export interface EntityDef {
   type: EntityType;
   name: string;
   size: number;
   /** Whether this entity can be rotated meaningfully. */
   rotatable: boolean;
+  power?: PowerKind;
+  /** Side length of the square area a mining drill extracts from (centered on the drill). */
+  miningArea?: number;
 }
 
 export const ENTITIES: Record<EntityType, EntityDef> = {
   belt: { type: 'belt', name: '传送带', size: 1, rotatable: true },
   inserter: { type: 'inserter', name: '机械臂', size: 1, rotatable: true },
+  'fast-inserter': { type: 'fast-inserter', name: '快速机械臂', size: 1, rotatable: true, power: 'consumer' },
   chest: { type: 'chest', name: '铁箱', size: 1, rotatable: false },
-  'burner-drill': { type: 'burner-drill', name: '燃料采矿机', size: 2, rotatable: true },
+  'steel-chest': { type: 'steel-chest', name: '钢箱', size: 1, rotatable: false },
+  'burner-drill': { type: 'burner-drill', name: '燃料采矿机', size: 2, rotatable: true, miningArea: 2 },
+  'electric-drill': { type: 'electric-drill', name: '电力采矿机', size: 3, rotatable: true, power: 'consumer', miningArea: 5 },
   furnace: { type: 'furnace', name: '石炉', size: 2, rotatable: false },
-  assembler: { type: 'assembler', name: '组装机', size: 3, rotatable: false },
+  assembler: { type: 'assembler', name: '组装机', size: 3, rotatable: false, power: 'consumer' },
+  'assembler-2': { type: 'assembler-2', name: '组装机 2', size: 3, rotatable: false, power: 'consumer' },
+  generator: { type: 'generator', name: '燃煤发电机', size: 3, rotatable: false, power: 'producer' },
+  pole: { type: 'pole', name: '电线杆', size: 1, rotatable: false, power: 'pole' },
+  lab: { type: 'lab', name: '研究中心', size: 3, rotatable: false, power: 'consumer' },
 };
 
-export const BUILD_ORDER: EntityType[] = ['belt', 'inserter', 'burner-drill', 'furnace', 'chest', 'assembler'];
+export const BUILD_ORDER: EntityType[] = [
+  'belt',
+  'inserter',
+  'fast-inserter',
+  'burner-drill',
+  'electric-drill',
+  'furnace',
+  'chest',
+  'steel-chest',
+  'assembler',
+  'assembler-2',
+  'generator',
+  'pole',
+  'lab',
+];
 
 export interface Recipe {
   id: string;
@@ -79,17 +128,33 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('iron-plate', '铁板', 'smelt', 3.2, { 'iron-ore': 1 }, { 'iron-plate': 1 }),
     R('copper-plate', '铜板', 'smelt', 3.2, { 'copper-ore': 1 }, { 'copper-plate': 1 }),
     R('stone-brick', '石砖', 'smelt', 3.2, { stone: 2 }, { 'stone-brick': 1 }),
+    R('steel-plate', '钢材', 'smelt', 16, { 'iron-plate': 5 }, { 'steel-plate': 1 }),
     R('iron-gear', '齿轮', 'craft', 0.5, { 'iron-plate': 2 }, { 'iron-gear': 1 }),
     R('copper-cable', '铜线', 'craft', 0.5, { 'copper-plate': 1 }, { 'copper-cable': 2 }),
     R('circuit', '电路板', 'craft', 0.5, { 'iron-plate': 1, 'copper-cable': 3 }, { circuit: 1 }),
+    R('red-science', '自动化研究包', 'craft', 5, { 'copper-plate': 1, 'iron-gear': 1 }, { 'red-science': 1 }),
+    R('green-science', '物流研究包', 'craft', 6, { inserter: 1, belt: 1 }, { 'green-science': 1 }),
     R('belt', '传送带', 'craft', 0.5, { 'iron-gear': 1, 'iron-plate': 1 }, { belt: 2 }),
     R('inserter', '机械臂', 'craft', 0.5, { circuit: 1, 'iron-gear': 1, 'iron-plate': 1 }, { inserter: 1 }),
+    R('fast-inserter', '快速机械臂', 'craft', 0.5, { circuit: 2, 'iron-plate': 2, inserter: 1 }, { 'fast-inserter': 1 }),
     R('chest', '铁箱', 'craft', 0.5, { 'iron-plate': 8 }, { chest: 1 }),
+    R('steel-chest', '钢箱', 'craft', 0.5, { 'steel-plate': 8 }, { 'steel-chest': 1 }),
     R('furnace', '石炉', 'craft', 0.5, { stone: 5 }, { furnace: 1 }),
     R('burner-drill', '燃料采矿机', 'craft', 2, { 'iron-gear': 3, furnace: 1, 'iron-plate': 3 }, { 'burner-drill': 1 }),
+    R('electric-drill', '电力采矿机', 'craft', 2, { circuit: 3, 'iron-gear': 5, 'iron-plate': 10 }, { 'electric-drill': 1 }),
     R('assembler', '组装机', 'craft', 0.5, { circuit: 3, 'iron-gear': 5, 'iron-plate': 9 }, { assembler: 1 }),
+    R('assembler-2', '组装机 2', 'craft', 0.5, { 'steel-plate': 2, circuit: 3, 'iron-gear': 5, assembler: 1 }, { 'assembler-2': 1 }),
+    R('generator', '燃煤发电机', 'craft', 2, { 'iron-gear': 8, 'iron-plate': 10, furnace: 1 }, { generator: 1 }),
+    R('pole', '电线杆', 'craft', 0.5, { 'copper-cable': 2, 'iron-plate': 1 }, { pole: 2 }),
+    R('lab', '研究中心', 'craft', 2, { circuit: 10, 'iron-gear': 10, belt: 4 }, { lab: 1 }),
   ].map((r) => [r.id, r]),
 );
+
+/** Recipes available without research. */
+export const DEFAULT_RECIPES: readonly string[] = [
+  'iron-plate', 'copper-plate', 'stone-brick', 'iron-gear', 'copper-cable', 'circuit', 'red-science',
+  'belt', 'inserter', 'chest', 'furnace', 'burner-drill', 'assembler', 'generator', 'pole', 'lab',
+];
 
 export const SMELT_BY_INPUT: Record<string, Recipe> = Object.fromEntries(
   Object.values(RECIPES)
@@ -104,25 +169,71 @@ export const HAND_RECIPE_FOR: Record<string, Recipe> = Object.fromEntries(
   CRAFT_RECIPES.map((r) => [Object.keys(r.out)[0], r]),
 );
 
+export const SCIENCE_PACKS: readonly string[] = ['red-science', 'green-science'];
+
+export interface Tech {
+  id: string;
+  name: string;
+  desc: string;
+  /** Science packs consumed per research unit. */
+  packs: Record<string, number>;
+  /** Number of units. */
+  count: number;
+  /** Seconds per unit at lab speed 1. */
+  time: number;
+  prereq: string[];
+  unlocks: string[];
+  miningBonus?: number;
+}
+
+export const TECHS: Record<string, Tech> = Object.fromEntries(
+  (
+    [
+      { id: 'electric-mining', name: '电力采矿', desc: '解锁电力采矿机（3x3，开采 5x5 范围）', packs: { 'red-science': 1 }, count: 10, time: 10, prereq: [], unlocks: ['electric-drill'] },
+      { id: 'fast-inserter', name: '快速机械臂', desc: '解锁快速机械臂（速度 3 倍，需要电力）', packs: { 'red-science': 1 }, count: 20, time: 10, prereq: [], unlocks: ['fast-inserter'] },
+      { id: 'steel-processing', name: '钢材冶炼', desc: '石炉可将 5 铁板炼成 1 钢材；解锁钢箱（32 格）', packs: { 'red-science': 1 }, count: 30, time: 10, prereq: [], unlocks: ['steel-plate', 'steel-chest'] },
+      { id: 'logistic-science', name: '物流研究包', desc: '解锁物流研究包', packs: { 'red-science': 1 }, count: 40, time: 10, prereq: [], unlocks: ['green-science'] },
+      { id: 'automation-2', name: '自动化 2', desc: '解锁组装机 2（速度 0.75）', packs: { 'red-science': 1, 'green-science': 1 }, count: 40, time: 15, prereq: ['logistic-science', 'steel-processing'], unlocks: ['assembler-2'] },
+      { id: 'mining-productivity', name: '采矿效率', desc: '所有采矿机速度 +25%', packs: { 'red-science': 1, 'green-science': 1 }, count: 60, time: 15, prereq: ['logistic-science', 'electric-mining'], unlocks: [], miningBonus: 0.25 },
+    ] as Tech[]
+  ).map((t) => [t.id, t]),
+);
+
 export const BALANCE = {
   beltSpeed: 1.875 / TPS, // tiles per tick
   beltSpacing: 0.25,
   inserterSwingTicks: 36,
+  fastInserterSwingTicks: 12,
+  fastInserterPower: 46e3,
   drillPower: 150e3, // W
   drillSpeed: 0.25, // items per second
+  electricDrillPower: 90e3,
+  electricDrillSpeed: 0.5,
   furnacePower: 90e3,
   furnaceSpeed: 1,
   assemblerSpeed: 0.5,
+  assemblerPower: 75e3,
+  assembler2Speed: 0.75,
+  assembler2Power: 150e3,
+  generatorPower: 900e3,
+  labPower: 60e3,
+  labPackCap: 10,
+  poleReach: 7.5,
+  /** Supply radius: a pole powers machines touching the (2r+1)x(2r+1) square around it. */
+  poleSupply: 2,
   manualMineSeconds: 1,
   playerSlots: 80,
   chestSlots: 16,
+  steelChestSlots: 32,
   maxOfflineSeconds: 600,
 };
 
 export interface Goal {
-  item: string;
-  count: number;
   text: string;
+  /** Produce `count` of `item` in total, or finish research `tech` ('*' = all research). */
+  item?: string;
+  count?: number;
+  tech?: string;
 }
 
 export const GOALS: Goal[] = [
@@ -133,7 +244,12 @@ export const GOALS: Goal[] = [
   { item: 'copper-plate', count: 30, text: '冶炼 30 块铜板' },
   { item: 'iron-gear', count: 20, text: '制造 20 个齿轮' },
   { item: 'circuit', count: 20, text: '制造 20 块电路板' },
-  { item: 'assembler', count: 2, text: '制造 2 台组装机' },
+  { item: 'generator', count: 1, text: '制造燃煤发电机，用电线杆连上组装机' },
+  { item: 'red-science', count: 10, text: '生产 10 个自动化研究包' },
+  { tech: 'electric-mining', text: '在研究中心完成研究：电力采矿' },
   { item: 'iron-plate', count: 1000, text: '累计生产 1000 块铁板' },
-  { item: 'circuit', count: 500, text: '累计生产 500 块电路板（阶段一完成！）' },
+  { tech: 'logistic-science', text: '完成研究：物流研究包' },
+  { item: 'circuit', count: 500, text: '累计生产 500 块电路板' },
+  { item: 'green-science', count: 50, text: '生产 50 个物流研究包' },
+  { tech: '*', text: '完成全部研究（阶段二完成！）' },
 ];

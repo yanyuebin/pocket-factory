@@ -1,8 +1,9 @@
-import { BALANCE, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, RECIPES, TPS } from './data';
-import type { Dir, EntityType } from './data';
-import { Assembler, BurnerDrill, createEntity, Entity, Furnace } from './entities';
+import { BALANCE, DEFAULT_RECIPES, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, RECIPES, TECHS, TPS } from './data';
+import type { Dir, EntityType, Goal, Tech } from './data';
+import { Assembler, BurnerDrill, createEntity, Entity, Furnace, Generator } from './entities';
 import type { Sim, Slot } from './entities';
 import { Inventory } from './inventory';
+import { PowerSystem } from './power';
 import { World } from './world';
 
 export interface CraftJob {
@@ -28,9 +29,10 @@ export function planCraft(
   inventory: ReadonlyMap<string, number>,
   recipeId: string,
   count: number,
+  unlocked: ReadonlySet<string> = new Set(Object.keys(RECIPES)),
 ): { remaining: Map<string, number>; jobs: CraftJob[] } | null {
   const top = RECIPES[recipeId];
-  if (!top || top.category !== 'craft' || count < 1) return null;
+  if (!top || top.category !== 'craft' || count < 1 || !unlocked.has(recipeId)) return null;
   const avail = new Map(inventory);
   const jobs: CraftJob[] = [];
   const job = (recipe: string, give: Record<string, number>): CraftJob => {
@@ -45,7 +47,7 @@ export function planCraft(
     n -= use;
     if (n === 0) return true;
     const r = HAND_RECIPE_FOR[item];
-    if (!r || depth > 8) return false;
+    if (!r || depth > 8 || !unlocked.has(r.id)) return false;
     const outN = r.out[item];
     const times = Math.ceil(n / outN);
     for (const [i, c] of Object.entries(r.in)) if (!need(i, c * times, depth + 1)) return false;
@@ -82,6 +84,12 @@ export class Game implements Sim {
   produced: Record<string, number> = {};
   /** Messages for the UI (toasts). Drained by the HUD. */
   events: string[] = [];
+  readonly power = new PowerSystem();
+  readonly unlocked = new Set<string>(DEFAULT_RECIPES);
+  readonly researched = new Set<string>();
+  /** Completed units per tech (kept when switching research). */
+  researchUnits: Record<string, number> = {};
+  research: string | null = null;
 
   constructor(readonly seed: number) {
     this.world = new World(seed);
@@ -103,8 +111,62 @@ export class Game implements Sim {
     this.produced[item] = (this.produced[item] ?? 0) + n;
   }
 
+  isUnlocked(recipe: string): boolean {
+    return this.unlocked.has(recipe);
+  }
+
+  miningBonus(): number {
+    let b = 0;
+    for (const t of this.researched) b += TECHS[t]?.miningBonus ?? 0;
+    return b;
+  }
+
+  currentTech(): Tech | null {
+    return this.research ? TECHS[this.research] : null;
+  }
+
+  techAvailable(id: string): boolean {
+    const t = TECHS[id];
+    return !!t && !this.researched.has(id) && t.prereq.every((p) => this.researched.has(p));
+  }
+
+  setResearch(id: string | null): boolean {
+    if (id !== null && !this.techAvailable(id)) return false;
+    this.research = id;
+    return true;
+  }
+
+  addResearchUnit(id: string) {
+    const t = TECHS[id];
+    if (!t || this.researched.has(id)) return;
+    this.researchUnits[id] = (this.researchUnits[id] ?? 0) + 1;
+    if (this.researchUnits[id] >= t.count) this.completeResearch(id);
+  }
+
+  completeResearch(id: string) {
+    const t = TECHS[id];
+    this.researched.add(id);
+    for (const r of t.unlocks) this.unlocked.add(r);
+    delete this.researchUnits[id];
+    if (this.research === id) this.research = null;
+    this.events.push(`研究完成：${t.name}！`);
+  }
+
+  goalDone(goal: Goal): boolean {
+    if (goal.tech === '*') return Object.keys(TECHS).every((t) => this.researched.has(t));
+    if (goal.tech) return this.researched.has(goal.tech);
+    return (this.produced[goal.item!] ?? 0) >= goal.count!;
+  }
+
+  /** Progress (0..1) toward a goal. */
+  goalProgress(goal: Goal): number {
+    if (goal.tech === '*') return this.researched.size / Object.keys(TECHS).length;
+    if (goal.tech) return this.researched.has(goal.tech) ? 1 : (this.researchUnits[goal.tech] ?? 0) / TECHS[goal.tech].count;
+    return Math.min(1, (this.produced[goal.item!] ?? 0) / goal.count!);
+  }
+
   goalIndex(): number {
-    const i = GOALS.findIndex((g) => (this.produced[g.item] ?? 0) < g.count);
+    const i = GOALS.findIndex((g) => !this.goalDone(g));
     return i < 0 ? GOALS.length : i;
   }
 
@@ -115,16 +177,24 @@ export class Game implements Sim {
   }
 
   canPlace(type: EntityType, x: number, y: number, needItem = true): string | null {
-    const size = ENTITIES[type].size;
+    const def = ENTITIES[type];
+    const size = def.size;
     if (needItem && this.player.count(type) < 1) return `背包里没有${ITEMS[type].name}`;
-    let hasOre = false;
     for (let dy = 0; dy < size; dy++) {
       for (let dx = 0; dx < size; dx++) {
         if (this.entityAt(x + dx, y + dy)) return '位置被占用';
-        if (this.world.resourceAmount(x + dx, y + dy) > 0) hasOre = true;
       }
     }
-    if (type === 'burner-drill' && !hasOre) return '采矿机必须放在矿上';
+    if (def.miningArea) {
+      const off = (def.miningArea - size) / 2;
+      let hasOre = false;
+      for (let dy = 0; dy < def.miningArea && !hasOre; dy++) {
+        for (let dx = 0; dx < def.miningArea && !hasOre; dx++) {
+          if (this.world.resourceAmount(x - off + dx, y - off + dy) > 0) hasOre = true;
+        }
+      }
+      if (!hasOre) return '采矿机必须放在矿上';
+    }
     return null;
   }
 
@@ -144,12 +214,17 @@ export class Game implements Sim {
     this.entities.set(e.id, e);
     for (let dy = 0; dy < e.size; dy++) for (let dx = 0; dx < e.size; dx++) this.grid.set(gridKey(e.x + dx, e.y + dy), e);
     this.nextId = Math.max(this.nextId, e.id + 1);
+    e.sim = this;
+    if (ENTITIES[e.type].power) this.power.dirty = true;
   }
 
   /** Remove an entity, returning it and its contents to the player. */
   remove(e: Entity): void {
     this.entities.delete(e.id);
     for (let dy = 0; dy < e.size; dy++) for (let dx = 0; dx < e.size; dx++) this.grid.delete(gridKey(e.x + dx, e.y + dy));
+    if (ENTITIES[e.type].power) this.power.dirty = true;
+    e.sim = null;
+    e.net = null;
     const refund = { ...e.contents() };
     refund[e.type] = (refund[e.type] ?? 0) + 1;
     this.giveToPlayer(refund);
@@ -161,6 +236,7 @@ export class Game implements Sim {
   }
 
   setRecipe(e: Assembler, recipe: string | null) {
+    if (recipe !== null && !this.isUnlocked(recipe)) return;
     this.giveToPlayer(e.setRecipe(recipe));
   }
 
@@ -195,7 +271,11 @@ export class Game implements Sim {
   /** Take everything from a specific machine slot back into the player inventory. */
   takeSlot(e: Entity, slot: 'fuel' | 'input'): number {
     const s: Slot | null =
-      slot === 'fuel' && (e instanceof Furnace || e instanceof BurnerDrill) ? e.burner : slot === 'input' && e instanceof Furnace ? e.input : null;
+      slot === 'fuel' && (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator)
+        ? e.burner
+        : slot === 'input' && e instanceof Furnace
+          ? e.input
+          : null;
     if (!s || !s.item) return 0;
     const n = this.player.add(s.item, s.count);
     s.count -= n;
@@ -208,7 +288,7 @@ export class Game implements Sim {
    * Ingredients are reserved immediately. Returns false if not craftable.
    */
   craft(recipeId: string, count = 1): boolean {
-    const plan = planCraft(this.player.items, recipeId, count);
+    const plan = planCraft(this.player.items, recipeId, count, this.unlocked);
     if (!plan) return false;
     this.player.items.clear();
     for (const [id, n] of plan.remaining) if (n > 0) this.player.items.set(id, n);
@@ -222,7 +302,7 @@ export class Game implements Sim {
     let hi = cap;
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
-      if (planCraft(this.player.items, recipeId, mid)) lo = mid;
+      if (planCraft(this.player.items, recipeId, mid, this.unlocked)) lo = mid;
       else hi = mid - 1;
     }
     return lo;
@@ -252,7 +332,9 @@ export class Game implements Sim {
 
   update() {
     this.tick++;
+    if (this.power.dirty) this.power.rebuild(this.entities.values());
     for (const e of this.entities.values()) e.update(this);
+    this.power.tick();
     this.updateCrafting();
     this.updateManualMining();
   }

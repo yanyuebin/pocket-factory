@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Assembler, Belt, BurnerDrill, Chest, Furnace, Inserter } from '../src/core/entities';
+import { Assembler, Belt, BurnerDrill, Chest, Furnace, Generator, Inserter } from '../src/core/entities';
 import { Game } from '../src/core/game';
 import { Inventory } from '../src/core/inventory';
 import { deserialize, serialize } from '../src/core/save';
@@ -137,7 +137,7 @@ describe('production chain', () => {
     expect(chest.inv.count('iron-plate')).toBe(1);
   });
 
-  it('assembler crafts gears from inserted plates', () => {
+  it('assembler crafts gears from inserted plates when powered', () => {
     const g = new Game(SEED);
     const src = put<Chest>(g, 'chest', 0, 1);
     for (let i = 0; i < 10; i++) src.insert('iron-plate');
@@ -146,6 +146,10 @@ describe('production chain', () => {
     g.setRecipe(asm, 'iron-gear');
     put<Inserter>(g, 'inserter', 5, 1, 1);
     const dst = put<Chest>(g, 'chest', 6, 1);
+    run(g, 5);
+    expect(asm.status).toBe('disconnected');
+    put(g, 'pole', 3, 4);
+    put<Generator>(g, 'generator', 2, 5).insert('coal');
     run(g, 20);
     expect(dst.inv.count('iron-gear')).toBe(5);
     expect(g.produced['iron-gear']).toBe(5);

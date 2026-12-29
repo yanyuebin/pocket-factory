@@ -1,4 +1,4 @@
-import { ENTITIES } from './data';
+import { ENTITIES, TECHS } from './data';
 import type { Dir, EntityType } from './data';
 import { createEntity } from './entities';
 import { Game } from './game';
@@ -19,6 +19,9 @@ export interface SaveData {
   produced: Record<string, number>;
   entities: Record<string, unknown>[];
   mined: [string, number][];
+  researched?: string[];
+  researchUnits?: Record<string, number>;
+  research?: string | null;
   camera?: { x: number; y: number; zoom: number };
 }
 
@@ -35,6 +38,9 @@ export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
     produced: g.produced,
     entities: [...g.entities.values()].map((e) => e.serialize()),
     mined: [...g.world.modified.entries()],
+    researched: [...g.researched],
+    researchUnits: g.researchUnits,
+    research: g.research,
     camera,
   };
 }
@@ -48,6 +54,10 @@ export function deserialize(data: SaveData): Game {
   g.craftQueue = data.craftQueue ?? [];
   g.manual = data.manual ?? null;
   g.produced = data.produced ?? {};
+  for (const t of data.researched ?? []) if (TECHS[t]) g.completeResearch(t);
+  g.events.length = 0;
+  g.researchUnits = { ...(data.researchUnits ?? {}) };
+  g.research = data.research && g.techAvailable(data.research) ? data.research : null;
   for (const raw of data.entities ?? []) {
     const d = raw as { id: number; type: EntityType; x: number; y: number; dir: Dir };
     if (!ENTITIES[d.type]) continue;

@@ -1,12 +1,24 @@
-import { BUILD_ORDER, CRAFT_RECIPES, ENTITIES, GOALS, ITEMS, RECIPES } from '../core/data';
+import { BALANCE, BUILD_ORDER, CRAFT_RECIPES, ENTITIES, GOALS, ITEMS, RECIPES, TECHS } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
-import { Assembler, Belt, BurnerDrill, Chest, Entity, Furnace, Inserter, STATUS_TEXT } from '../core/entities';
+import {
+  Assembler,
+  Belt,
+  Chest,
+  Entity,
+  Furnace,
+  Generator,
+  Inserter,
+  Lab,
+  MiningDrill,
+  BurnerDrill,
+  STATUS_TEXT,
+} from '../core/entities';
 import { Game } from '../core/game';
 import type { InputHandlers } from '../input/input';
 import type { Overlay } from '../render/renderer';
 
 export type Tool = { kind: 'hand' } | { kind: 'build'; type: EntityType } | { kind: 'delete' };
-type Panel = 'none' | 'inventory' | 'entity' | 'menu';
+type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research';
 
 export interface HudActions {
   save(): void;
@@ -14,6 +26,22 @@ export interface HudActions {
 }
 
 const DIR_NAMES = ['↑', '→', '↓', '←'];
+
+const TOOL_LABEL: Record<EntityType, string> = {
+  belt: '传送带',
+  inserter: '机械臂',
+  'fast-inserter': '快速臂',
+  'burner-drill': '燃料钻',
+  'electric-drill': '电钻',
+  furnace: '石炉',
+  chest: '铁箱',
+  'steel-chest': '钢箱',
+  assembler: '组装机',
+  'assembler-2': '组装机2',
+  generator: '发电机',
+  pole: '电线杆',
+  lab: '研究中心',
+};
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -27,12 +55,22 @@ function fmt(n: number): string {
   return n >= 10000 ? `${(n / 1000).toFixed(0)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
 
+function watts(w: number): string {
+  return w >= 1e6 ? `${(w / 1e6).toFixed(2)} MW` : `${Math.round(w / 1e3)} kW`;
+}
+
+function packsHtml(packs: Record<string, number>): string {
+  return Object.entries(packs)
+    .map(([id, n]) => `${icon(id, 'tiny')}${n > 1 ? `×${n}` : ''}`)
+    .join(' ');
+}
+
 export class Hud {
   tool: Tool = { kind: 'hand' };
   dir: Dir = 1;
   panel: Panel = 'none';
   selected: Entity | null = null;
-  overlay: Overlay = { ghost: null, selected: null, deleteMode: false };
+  overlay: Overlay = { ghost: null, selected: null, deleteMode: false, showPower: false };
 
   private top: HTMLElement;
   private status: HTMLElement;
@@ -107,6 +145,9 @@ export class Hud {
     const g = this.game();
     while (g.events.length) this.toast(g.events.shift()!);
     if (this.selected && !g.entities.has(this.selected.id)) this.closePanel();
+    const t = this.tool;
+    this.overlay.showPower =
+      (t.kind === 'build' && !!ENTITIES[t.type].power) || (this.selected !== null && !!ENTITIES[this.selected.type].power);
     if (now - this.lastRefresh > 150) {
       this.lastRefresh = now;
       this.refresh(false);
@@ -325,6 +366,16 @@ export class Hud {
       case 'recipe':
         if (e instanceof Assembler) g.setRecipe(e, data.id === e.recipe ? null : data.id!);
         break;
+      case 'open-research':
+        this.panel = this.panel === 'research' ? 'none' : 'research';
+        this.selected = null;
+        this.overlay.selected = null;
+        if (this.tool.kind !== 'hand') this.tool = { kind: 'hand' };
+        break;
+      case 'research':
+        if (data.id === g.research) g.setResearch(null);
+        else if (g.setResearch(data.id!)) this.toast(`开始研究：${TECHS[data.id!].name}（需要研究中心和研究包）`);
+        break;
       case 'save':
         this.actions.save();
         this.toast('已保存');
@@ -364,10 +415,12 @@ export class Hud {
     values.craft = job ? 1 - job.ticks / job.total : 0;
     values.mine = g.manual?.progress ?? 0;
     const e = this.selected;
-    if (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Assembler) values.ent = e.progress;
-    if (e instanceof Furnace || e instanceof BurnerDrill) values.fuel = Math.min(1, e.burner.energy / 4e6);
+    if (e instanceof Furnace || e instanceof MiningDrill || e instanceof Assembler || e instanceof Lab) values.ent = e.progress;
+    if (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator) values.fuel = Math.min(1, e.burner.energy / 4e6);
+    if (e?.net) values.power = e.net.satisfaction;
+    if (g.research) values.research = (g.researchUnits[g.research] ?? 0) / TECHS[g.research].count;
     const gi = g.goalIndex();
-    if (gi < GOALS.length) values.goal = Math.min(1, (g.produced[GOALS[gi].item] ?? 0) / GOALS[gi].count);
+    if (gi < GOALS.length) values.goal = g.goalProgress(GOALS[gi]);
     for (const bar of document.querySelectorAll<HTMLElement>('[data-bar]')) {
       const v = values[bar.dataset.bar!] ?? 0;
       (bar.firstElementChild as HTMLElement).style.width = `${(v * 100).toFixed(1)}%`;
@@ -376,12 +429,19 @@ export class Hud {
 
   private renderTop(g: Game): string {
     const gi = g.goalIndex();
-    const goal =
-      gi >= GOALS.length
-        ? `<div class="goal done">🏆 阶段一完成！你已经是一名合格的工厂主了</div>`
-        : `<div class="goal"><div class="goal-text">🎯 ${gi + 1}/${GOALS.length} ${esc(GOALS[gi].text)}
-             <span class="dim">${fmt(Math.min(g.produced[GOALS[gi].item] ?? 0, GOALS[gi].count))}/${fmt(GOALS[gi].count)}</span></div>
+    let goal: string;
+    if (gi >= GOALS.length) {
+      goal = `<div class="goal done">🏆 全部目标完成！你已经是一名合格的工厂主了</div>`;
+    } else {
+      const cur = GOALS[gi];
+      let count = '';
+      if (cur.item) count = `${fmt(Math.min(g.produced[cur.item] ?? 0, cur.count!))}/${fmt(cur.count!)}`;
+      else if (cur.tech === '*') count = `${g.researched.size}/${Object.keys(TECHS).length}`;
+      else if (cur.tech) count = `${g.researchUnits[cur.tech] ?? 0}/${TECHS[cur.tech].count}`;
+      goal = `<div class="goal"><div class="goal-text">🎯 ${gi + 1}/${GOALS.length} ${esc(cur.text)}
+             <span class="dim">${count}</span></div>
              <div class="bar" data-bar="goal"><i></i></div></div>`;
+    }
     return `${goal}<button class="round" data-act="open-menu" aria-label="菜单">☰</button>`;
   }
 
@@ -408,15 +468,17 @@ export class Hud {
     let html = btn('tool-hand', '<span class="emoji">✋</span><small>手</small>', t.kind === 'hand');
     for (const type of BUILD_ORDER) {
       const n = g.player.count(type);
+      if (!n && !g.isUnlocked(type)) continue;
       html += btn(
         'tool-build',
-        `${icon(type)}<small>${esc(ITEMS[type].name.slice(-3))}</small><b class="badge ${n ? '' : 'zero'}">${fmt(n)}</b>`,
+        `${icon(type)}<small>${TOOL_LABEL[type]}</small><b class="badge ${n ? '' : 'zero'}">${fmt(n)}</b>`,
         t.kind === 'build' && t.type === type,
         `data-type="${type}"`,
       );
     }
     html += btn('rotate', `<span class="emoji">⟳</span><small>${DIR_NAMES[this.dir]}</small>`, false);
     html += btn('tool-delete', '<span class="emoji">🗑</span><small>拆除</small>', t.kind === 'delete');
+    html += btn('open-research', `<span class="emoji">🔬</span><small>研究</small>${g.research ? '<b class="badge">…</b>' : ''}`, this.panel === 'research');
     html += btn('open-inv', '<span class="emoji">🎒</span><small>背包</small>', this.panel === 'inventory');
     return html;
   }
@@ -424,6 +486,7 @@ export class Hud {
   private renderPanel(g: Game): string {
     if (this.panel === 'inventory') return this.renderInventory(g);
     if (this.panel === 'menu') return this.renderMenu(g);
+    if (this.panel === 'research') return this.renderResearch(g);
     if (this.panel === 'entity' && this.selected) return this.renderEntity(g, this.selected);
     return '';
   }
@@ -435,6 +498,7 @@ export class Hud {
   private renderInventory(g: Game): string {
     let recipes = '';
     for (const r of CRAFT_RECIPES) {
+      if (!g.isUnlocked(r.id)) continue;
       const out = Object.keys(r.out)[0];
       const can = g.craftableCount(r.id, 99);
       const ing = Object.entries(r.in)
@@ -454,10 +518,35 @@ export class Hud {
       <div class="section">物品（点击建筑物品可直接建造）</div><div class="slots">${items || '<span class="dim">空</span>'}</div>`;
   }
 
+  private renderResearch(g: Game): string {
+    let cur = '<div class="dim">未选择研究。选择下方科技，然后建造研究中心并放入研究包。</div>';
+    if (g.research) {
+      const t = TECHS[g.research];
+      const labs = [...g.entities.values()].filter((e) => e instanceof Lab);
+      const working = labs.filter((e) => e.status === 'working').length;
+      cur = `<div class="tech cur"><b>${esc(t.name)}</b> <span class="dim">${g.researchUnits[t.id] ?? 0}/${t.count} · 每单位 ${packsHtml(t.packs)} · ${t.time}s</span>
+        <div class="bar" data-bar="research"><i></i></div>
+        <div class="dim">研究中心 ${working}/${labs.length} 台工作中</div></div>`;
+    }
+    let list = '';
+    for (const t of Object.values(TECHS)) {
+      const done = g.researched.has(t.id);
+      const avail = g.techAvailable(t.id);
+      const state = done ? '✅ 已完成' : t.id === g.research ? '🔬 研究中' : avail ? '可研究' : '🔒 需要先研究：' + t.prereq.filter((p) => !g.researched.has(p)).map((p) => TECHS[p].name).join('、');
+      const unlocks = t.unlocks.map((r) => icon(Object.keys(RECIPES[r].out)[0], 'tiny')).join('');
+      list += `<button class="tech ${done ? 'done' : ''} ${t.id === g.research ? 'sel' : ''}" data-act="research" data-id="${t.id}" ${done || !avail ? 'disabled' : ''}>
+        <div><b>${esc(t.name)}</b> ${unlocks} <span class="dim">${state}</span></div>
+        <div class="dim">${esc(t.desc)}</div>
+        <div class="dim">${packsHtml(t.packs)} × ${t.count}${g.researchUnits[t.id] ? `（已完成 ${g.researchUnits[t.id]}）` : ''}</div></button>`;
+    }
+    return `${this.head('科技研究', `<span class="dim">已完成 ${g.researched.size}/${Object.keys(TECHS).length}</span>`)}${cur}
+      <div class="section">科技树</div><div class="techs">${list}</div>`;
+  }
+
   private renderMenu(g: Game): string {
     const gi = g.goalIndex();
     const goals = GOALS.map(
-      (goal, i) => `<li class="${i < gi ? 'ok' : i === gi ? 'cur' : ''}">${i < gi ? '✅' : i === gi ? '🎯' : '⬜'} ${esc(goal.text)}</li>`,
+      (goal, i) => `<li class="${i < gi ? 'ok' : i === gi ? 'cur' : ''}">${g.goalDone(goal) ? '✅' : i === gi ? '🎯' : '⬜'} ${esc(goal.text)}</li>`,
     ).join('');
     const stats = Object.entries(g.produced)
       .filter(([id]) => ITEMS[id])
@@ -475,8 +564,20 @@ export class Hud {
         <li>选中传送带/机械臂后，单指拖动可连续铺设，传送带会按拖动方向自动转弯。</li>
         <li>点击同类建筑可旋转；⟳ 设置放置方向。机械臂从背后抓取、放到箭头所指的前方。</li>
         <li>采矿机必须放在矿上，产物从黄色箭头一侧输出，可直接输出到熔炉或传送带。</li>
+        <li>⚡ 电力：燃煤发电机烧煤发电；电线杆为周围 5x5 范围供电，相距 7.5 格内的电线杆自动连线。组装机、电力采矿机、快速机械臂、研究中心需要电。</li>
+        <li>🔬 研究：在研究面板选择科技，研究中心放入研究包即可研究，完成后解锁新配方。</li>
         <li>游戏自动保存；离开后回来会补算最多 10 分钟的产量。</li>
       </ul>`;
+  }
+
+  private renderPower(e: Entity): string {
+    if (!ENTITIES[e.type].power) return '';
+    const net = e.net;
+    if (!net) return `<div class="power warn">⚡ 未接入电网：在附近放置电线杆（覆盖 5x5 范围）</div>`;
+    const pct = Math.round(net.satisfaction * 100);
+    return `<div class="label">⚡ 电网满足率 ${pct}% · 发电能力 ${watts(net.capacity)} · 用电 ${watts(net.lastDemand)}</div>
+      <div class="bar power" data-bar="power"><i></i></div>
+      <div class="dim">本电网：${net.generators.length} 台发电机 · ${net.consumers.length} 台用电设备 · ${net.poles.length} 根电线杆</div>`;
   }
 
   private renderEntity(g: Game, e: Entity): string {
@@ -490,19 +591,22 @@ export class Hud {
     const slot = (label: string, id: string | null, n: number, act = '', extra = '') =>
       `<button class="slot big" ${act ? `data-act="${act}"` : 'disabled'} ${extra}>${id ? icon(id) : '<span class="ico empty"></span>'}<b>${id ? fmt(n) : ''}</b><small>${label}</small></button>`;
 
-    if (e instanceof Furnace || e instanceof BurnerDrill) {
+    if (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator) {
       body += `<div class="slots">${slot('燃料', e.burner.item, e.burner.count, 'take-slot', 'data-slot="fuel"')}`;
       if (e instanceof Furnace) {
         body += slot('原料', e.input.item, e.input.count, 'take-slot', 'data-slot="input"');
         body += slot('产物', e.output.item, e.output.count, 'take');
       }
-      body += `</div><div class="label">燃烧</div><div class="bar fuel" data-bar="fuel"><i></i></div>
-        <div class="label">进度</div><div class="bar" data-bar="ent"><i></i></div>`;
-      if (e instanceof BurnerDrill) {
-        const [ox, oy] = e.outputTile();
-        const target = g.entityAt(ox, oy);
-        body += `<div class="dim">输出到前方：${target ? ENTITIES[target.type].name : '（空地，请放置传送带/箱子/熔炉）'}</div>`;
-      }
+      body += `</div><div class="label">燃烧</div><div class="bar fuel" data-bar="fuel"><i></i></div>`;
+      if (!(e instanceof Generator)) body += `<div class="label">进度</div><div class="bar" data-bar="ent"><i></i></div>`;
+      else body += `<div class="dim">当前输出 ${watts(e.output)} / 最大 ${watts(BALANCE.generatorPower)}</div>`;
+    } else if (e instanceof MiningDrill) {
+      body += `<div class="label">进度</div><div class="bar" data-bar="ent"><i></i></div>`;
+    }
+    if (e instanceof MiningDrill) {
+      const [ox, oy] = e.outputTile();
+      const target = g.entityAt(ox, oy);
+      body += `<div class="dim">开采范围 ${e.area}x${e.area} · 速度 ${(e.speed * (1 + g.miningBonus())).toFixed(2)}/秒 · 输出到前方：${target ? ENTITIES[target.type].name : '（空地，请放置传送带/箱子/熔炉）'}</div>`;
     } else if (e instanceof Assembler) {
       const r = e.recipe ? RECIPES[e.recipe] : null;
       if (r) {
@@ -511,14 +615,23 @@ export class Hud {
           .join('');
         const out = Object.keys(r.out)[0];
         body += `<div class="slots">${ins}<span class="arrow">→</span>${slot('产物', e.output.item ?? out, e.output.count, 'take')}</div>
-          <div class="label">进度</div><div class="bar" data-bar="ent"><i></i></div>`;
+          <div class="label">进度 · 制造速度 ${e.speed}</div><div class="bar" data-bar="ent"><i></i></div>`;
       }
       body += `<div class="section">选择配方</div><div class="slots">`;
       for (const rc of CRAFT_RECIPES) {
+        if (!g.isUnlocked(rc.id)) continue;
         const out = Object.keys(rc.out)[0];
         body += `<button class="slot ${e.recipe === rc.id ? 'sel' : ''}" data-act="recipe" data-id="${rc.id}">${icon(out)}<small>${esc(rc.name)}</small></button>`;
       }
       body += '</div>';
+    } else if (e instanceof Lab) {
+      body += '<div class="slots">';
+      for (const p of ['red-science', 'green-science']) body += slot(ITEMS[p].name, p, e.packs[p] ?? 0);
+      body += '</div>';
+      const t = g.research ? TECHS[g.research] : null;
+      body += t
+        ? `<div class="label">正在研究：${esc(t.name)}（${g.researchUnits[t.id] ?? 0}/${t.count}）· 本单位进度</div><div class="bar" data-bar="ent"><i></i></div>`
+        : `<div class="power warn">未选择研究 <button class="mini" data-act="open-research">打开研究面板</button></div>`;
     } else if (e instanceof Chest) {
       body += '<div class="slots">';
       for (const [id, n] of e.inv.entries()) body += slot(ITEMS[id].name, id, n, 'take', `data-item="${id}"`);
@@ -527,7 +640,10 @@ export class Hud {
       body += `<div class="dim">方向 ${DIR_NAMES[e.dir]} · 上面有 ${e.items.length} 个物品</div>`;
     } else if (e instanceof Inserter) {
       body += `<div class="dim">从背后抓取，放到 ${DIR_NAMES[e.dir]} 方向。${e.held ? `手上：${ITEMS[e.held].name}` : ''}</div>`;
+    } else if (e.type === 'pole') {
+      body += `<div class="dim">为周围 5x5 范围内的设备供电，自动连接 ${BALANCE.poleReach} 格内的其它电线杆。</div>`;
     }
+    body += this.renderPower(e);
 
     const accept = g.player.entries().filter(([id]) => e.canAccept(id));
     if (accept.length && !(e instanceof Belt)) {
