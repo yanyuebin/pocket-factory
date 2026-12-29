@@ -31,6 +31,7 @@ export interface Sim {
   topology: number;
   tick: number;
   recordProduced(item: string, n?: number): void;
+  recordConsumed(item: string, n?: number): void;
   isUnlocked(recipe: string): boolean;
   currentTech(): Tech | null;
   isResearched(tech: string): boolean;
@@ -151,11 +152,13 @@ export class Burner {
   }
 
   /** Consume one tick of energy at the given power (W). Returns false when out of fuel. */
-  burn(power: number): boolean {
+  burn(power: number, sim?: Sim | null): boolean {
     const need = power / TPS;
     if (this.energy < need && this.count > 0 && this.item) {
-      this.energy += ITEMS[this.item].fuel!;
+      const item = this.item;
+      this.energy += ITEMS[item].fuel!;
       if (--this.count === 0) this.item = null;
+      sim?.recordConsumed(item, 1);
     }
     if (this.energy <= 0) return false;
     this.energy = Math.max(0, this.energy - need);
@@ -849,7 +852,7 @@ export class BurnerDrill extends MiningDrill {
     return BALANCE.drillSpeed;
   }
   protected energy() {
-    if (this.burner.burn(BALANCE.drillPower)) return 1;
+    if (this.burner.burn(BALANCE.drillPower, this.sim)) return 1;
     this.status = 'no-fuel';
     return 0;
   }
@@ -957,6 +960,7 @@ export class Furnace extends Entity {
         this.status = 'blocked';
         return;
       }
+      sim.recordConsumed(this.input.item!, r.in[this.input.item!]);
       this.input.count -= r.in[this.input.item!];
       if (this.input.count === 0) this.input.item = null;
       this.active = r.id;
@@ -964,7 +968,7 @@ export class Furnace extends Entity {
     }
     let s = 1;
     if (this.usesFuel) {
-      if (!this.burner.burn(this.spec.power)) {
+      if (!this.burner.burn(this.spec.power, sim)) {
         this.status = 'no-fuel';
         return;
       }
@@ -1081,7 +1085,10 @@ export class Assembler extends Entity {
         this.status = 'blocked';
         return;
       }
-      for (const [id, n] of Object.entries(r.in)) this.inputs[id] -= n;
+      for (const [id, n] of Object.entries(r.in)) {
+        this.inputs[id] -= n;
+        sim.recordConsumed(id, n);
+      }
       this.active = true;
       this.progress = 0;
     }
@@ -1197,7 +1204,10 @@ export class RocketSilo extends Entity {
         this.status = 'no-input';
         return;
       }
-      for (const [id, n] of Object.entries(ROCKET_PART)) this.inputs[id] -= n;
+      for (const [id, n] of Object.entries(ROCKET_PART)) {
+        this.inputs[id] -= n;
+        sim.recordConsumed(id, n);
+      }
       this.active = true;
       this.progress = 0;
     }
@@ -1245,7 +1255,7 @@ export class Generator extends Entity {
   }
 
   supply(watts: number) {
-    this.output = watts > 0 && this.burner.burn(watts) ? watts : 0;
+    this.output = watts > 0 && this.burner.burn(watts, this.sim) ? watts : 0;
   }
 
   override update() {
@@ -1318,7 +1328,10 @@ export class Lab extends Entity {
         this.status = 'no-input';
         return;
       }
-      for (const [p, n] of Object.entries(tech.packs)) this.packs[p] -= n;
+      for (const [p, n] of Object.entries(tech.packs)) {
+        this.packs[p] -= n;
+        sim.recordConsumed(p, n);
+      }
       this.active = tech.id;
       this.progress = 0;
     }

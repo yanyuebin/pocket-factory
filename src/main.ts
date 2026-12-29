@@ -53,6 +53,10 @@ function save() {
 
 const hud = new Hud(hudRoot, () => game, {
   save,
+  focus(x: number, y: number) {
+    renderer.camera.x = x;
+    renderer.camera.y = y;
+  },
   newGame() {
     localStorage.removeItem(SAVE_KEY);
     game = Game.create();

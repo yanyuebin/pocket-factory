@@ -1,5 +1,6 @@
 import { ENTITIES, TECHS } from './data';
 import type { Blueprint, BpEntity } from './blueprint';
+import type { ProductionStats } from './stats';
 import type { Dir, EntityType } from './data';
 import { createEntity, RocketSilo } from './entities';
 import { Game } from './game';
@@ -23,6 +24,8 @@ export interface SaveData {
   researched?: string[];
   researchUnits?: Record<string, number>;
   research?: string | null;
+  researchQueue?: string[];
+  stats?: ReturnType<ProductionStats['serialize']>;
   ghosts?: BpEntity[];
   blueprints?: Blueprint[];
   nextBlueprintId?: number;
@@ -46,6 +49,8 @@ export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
     researched: [...g.researched],
     researchUnits: g.researchUnits,
     research: g.research,
+    researchQueue: g.researchQueue,
+    stats: g.stats.serialize(),
     ghosts: g.ghosts,
     blueprints: g.blueprints,
     nextBlueprintId: g.nextBlueprintId,
@@ -67,6 +72,8 @@ export function deserialize(data: SaveData): Game {
   g.events.length = 0;
   g.researchUnits = { ...(data.researchUnits ?? {}) };
   g.research = data.research && g.techAvailable(data.research) ? data.research : null;
+  g.researchQueue = (data.researchQueue ?? []).filter((t) => TECHS[t] && !g.researched.has(t));
+  g.stats.load(data.stats);
   for (const raw of data.entities ?? []) {
     const d = raw as { id: number; type: EntityType; x: number; y: number; dir: Dir };
     if (!ENTITIES[d.type]) continue;

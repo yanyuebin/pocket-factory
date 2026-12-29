@@ -655,6 +655,81 @@ button:active {
   margin: 6px 0;
 }
 
+.tech.queued {
+  box-shadow: inset 0 0 0 2px #8a7ad0;
+}
+
+/* ------------------------------------------------------------ stats & alerts */
+
+.chip.warn {
+  background: rgba(90, 50, 20, 0.92);
+  color: #ffd24d;
+}
+
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.tabs button {
+  flex: 1;
+  padding: 8px;
+}
+
+.tabs button.on {
+  background: #5a4a2a;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.tabs.small button {
+  padding: 5px;
+  font-size: 12px;
+}
+
+.srow {
+  display: grid;
+  grid-template-columns: 28px 1fr 52px 52px 52px 64px;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 0;
+  font-size: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.srow.shead {
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.sname {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.good {
+  color: #7fcf7f;
+}
+
+.bad {
+  color: #ef8a6a;
+}
+
+.spark-h {
+  text-align: center;
+}
+
+.card.net {
+  margin-bottom: 6px;
+  line-height: 1.6;
+}
+
 /* ------------------------------------------------------------ rocket & victory */
 
 .launch {

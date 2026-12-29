@@ -19,6 +19,7 @@ import {
   STATUS_TEXT,
 } from '../core/entities';
 import { Game } from '../core/game';
+import type { AlertKind } from '../core/game';
 import type { InputHandlers } from '../input/input';
 import type { Overlay } from '../render/renderer';
 
@@ -28,7 +29,33 @@ export type Tool =
   | { kind: 'delete' }
   | { kind: 'bp-select' }
   | { kind: 'paste'; bp: Blueprint };
-type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research' | 'blueprints';
+type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research' | 'blueprints' | 'stats' | 'alerts';
+
+const ALERT_TEXT: Record<AlertKind, string> = {
+  'no-power': '⚡ 没电 / 未接入电网',
+  'no-fuel': '🔥 缺少燃料',
+  depleted: '⛏ 矿已采完',
+  blocked: '🚧 输出堵塞',
+  'rocket-ready': '🚀 火箭已就绪',
+};
+const STATS_WINDOWS: [number, string][] = [
+  [6, '1 分钟'],
+  [60, '10 分钟'],
+  [360, '1 小时'],
+];
+
+function rate(n: number): string {
+  return n >= 100 ? Math.round(n).toString() : n >= 10 ? n.toFixed(1) : n.toFixed(2);
+}
+
+/** Inline SVG sparkline. */
+function sparkline(values: number[], color: string): string {
+  const max = Math.max(...values, 1e-9);
+  const w = 64;
+  const h = 18;
+  const pts = values.map((v, i) => `${((i / Math.max(1, values.length - 1)) * w).toFixed(1)},${(h - (v / max) * (h - 2) - 1).toFixed(1)}`).join(' ');
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline fill="none" stroke="${color}" stroke-width="1.5" points="${pts}"/></svg>`;
+}
 
 /** 1x1 buildings that can be laid continuously by dragging. */
 const DRAG_TYPES = new Set<EntityType>([...BELT_TYPES, ...INSERTER_TYPES]);
@@ -42,6 +69,8 @@ const FILTER_ITEMS = [
 export interface HudActions {
   save(): void;
   newGame(): void;
+  /** Center the camera on a world position. */
+  focus(x: number, y: number): void;
 }
 
 const DIR_NAMES = ['↑', '→', '↓', '←'];
@@ -114,6 +143,10 @@ export class Hud {
   private toasts: HTMLElement;
   private sigs = new Map<HTMLElement, string>();
   private lastRefresh = 0;
+  private statsWindow = 6;
+  private statsTab: 'items' | 'power' = 'items';
+  private alertCache = new Map<AlertKind, Entity[]>();
+  private lastAlertScan = 0;
   private dragLast: [number, number] | null = null;
 
   constructor(
@@ -220,6 +253,10 @@ export class Hud {
     const t = this.tool;
     this.overlay.showPower =
       (t.kind === 'build' && !!ENTITIES[t.type].power) || (this.selected !== null && !!ENTITIES[this.selected.type].power);
+    if (now - this.lastAlertScan > 1000) {
+      this.lastAlertScan = now;
+      this.alertCache = g.alerts();
+    }
     if (now - this.lastRefresh > 150) {
       this.lastRefresh = now;
       this.refresh(false);
@@ -509,10 +546,45 @@ export class Hud {
         this.overlay.selected = null;
         if (this.tool.kind !== 'hand') this.tool = { kind: 'hand' };
         break;
-      case 'research':
-        if (data.id === g.research) g.setResearch(null);
-        else if (g.setResearch(data.id!)) this.toast(`开始研究：${TECHS[data.id!].name}（需要研究中心和研究包）`);
+      case 'research': {
+        const id = data.id!;
+        if (id === g.research) {
+          g.setResearch(null);
+          this.toast('已暂停当前研究');
+        } else if (g.researchQueue.includes(id)) {
+          g.dequeueResearch(id);
+        } else if (!g.research && g.techAvailable(id)) {
+          g.setResearch(id);
+          this.toast(`开始研究：${TECHS[id].name}（需要研究中心和研究包）`);
+        } else if (g.queueResearch(id)) {
+          this.toast(`已加入研究队列：${TECHS[id].name}`);
+        }
         break;
+      }
+      case 'open-stats':
+        this.panel = this.panel === 'stats' ? 'none' : 'stats';
+        this.selected = null;
+        this.overlay.selected = null;
+        break;
+      case 'stats-window':
+        this.statsWindow = Number(data.n);
+        break;
+      case 'stats-tab':
+        this.statsTab = data.tab === 'power' ? 'power' : 'items';
+        break;
+      case 'open-alerts':
+        this.panel = this.panel === 'alerts' ? 'none' : 'alerts';
+        this.selected = null;
+        this.overlay.selected = null;
+        break;
+      case 'focus': {
+        const target = g.entityById(Number(data.id));
+        if (target) {
+          this.actions.focus(target.x + target.size / 2, target.y + target.size / 2);
+          this.select(target);
+        }
+        return;
+      }
       case 'open-bp':
         this.panel = this.panel === 'blueprints' ? 'none' : 'blueprints';
         this.selected = null;
@@ -645,7 +717,7 @@ export class Hud {
              <span class="dim">${count}</span></div>
              <div class="bar" data-bar="goal"><i></i></div></div>`;
     }
-    return `${goal}<button class="round" data-act="open-menu" aria-label="菜单">☰</button>`;
+    return `${goal}<button class="round" data-act="open-stats" aria-label="统计">📊</button><button class="round" data-act="open-menu" aria-label="菜单">☰</button>`;
   }
 
   private renderStatus(g: Game): string {
@@ -670,6 +742,11 @@ export class Hud {
     }
     if (g.ghosts.length) {
       html += `<div class="chip">🛸 待建 ${g.ghosts.length} <button data-act="open-bp">查看</button></div>`;
+    }
+    let alertCount = 0;
+    for (const list of this.alertCache.values()) alertCount += list.length;
+    if (alertCount) {
+      html += `<div class="chip warn">⚠️ ${alertCount} 个问题 <button data-act="open-alerts">查看</button></div>`;
     }
     return html;
   }
@@ -702,8 +779,55 @@ export class Hud {
     if (this.panel === 'menu') return this.renderMenu(g);
     if (this.panel === 'research') return this.renderResearch(g);
     if (this.panel === 'blueprints') return this.renderBlueprints(g);
+    if (this.panel === 'stats') return this.renderStats(g);
+    if (this.panel === 'alerts') return this.renderAlerts();
     if (this.panel === 'entity' && this.selected) return this.renderEntity(g, this.selected);
     return '';
+  }
+
+  private renderStats(g: Game): string {
+    const tabs = `<div class="tabs">
+      <button class="${this.statsTab === 'items' ? 'on' : ''}" data-act="stats-tab" data-tab="items">物品</button>
+      <button class="${this.statsTab === 'power' ? 'on' : ''}" data-act="stats-tab" data-tab="power">电力</button></div>`;
+    if (this.statsTab === 'power') {
+      let nets = '';
+      g.power.nets.forEach((n, i) => {
+        const pct = Math.round(n.satisfaction * 100);
+        nets += `<div class="card net"><b>电网 ${i + 1}</b> <span class="${pct < 100 ? 'bad' : 'good'}">满足率 ${pct}%</span>
+          <div class="dim">发电能力 ${watts(n.capacity)} · 用电 ${watts(n.lastDemand)} · 实际供电 ${watts(n.lastSupplied)}</div>
+          <div class="dim">${n.generators.length} 台发电机 · ${n.consumers.length} 台用电设备 · ${n.poles.length} 根电线杆</div></div>`;
+      });
+      return `${this.head('统计')}${tabs}${nets || '<div class="dim">还没有电网。建造发电机和电线杆后这里会显示用电情况。</div>'}`;
+    }
+    const windows = STATS_WINDOWS.map(([n, label]) => `<button class="${this.statsWindow === n ? 'on' : ''}" data-act="stats-window" data-n="${n}">${label}</button>`).join('');
+    const rates = g.stats.rates(this.statsWindow);
+    const rows = Object.entries(rates)
+      .filter(([id, r]) => ITEMS[id] && (r.prod > 0.001 || r.cons > 0.001))
+      .sort((a, b) => b[1].prod - a[1].prod);
+    let body = '';
+    for (const [id, r] of rows) {
+      const net = r.prod - r.cons;
+      body += `<div class="srow">${icon(id)}<span class="sname">${esc(ITEMS[id].name)}</span>
+        <span class="num good">+${rate(r.prod)}</span><span class="num bad">−${rate(r.cons)}</span>
+        <span class="num ${net >= 0 ? 'good' : 'bad'}">${net >= 0 ? '+' : ''}${rate(net)}</span>
+        ${sparkline(g.stats.series(id, this.statsWindow, 12), ITEMS[id].color)}</div>`;
+    }
+    return `${this.head('统计', '<span class="dim">每分钟</span>')}${tabs}<div class="tabs small">${windows}</div>
+      <div class="srow shead"><span></span><span class="sname">物品</span><span class="num">产出</span><span class="num">消耗</span><span class="num">净值</span><span class="spark-h">趋势</span></div>
+      ${body || '<div class="dim">还没有数据，工厂运转一会儿再来看看。</div>'}`;
+  }
+
+  private renderAlerts(): string {
+    let body = '';
+    for (const [kind, list] of this.alertCache) {
+      body += `<div class="section">${ALERT_TEXT[kind]}（${list.length}）</div><div class="slots">`;
+      for (const e of list.slice(0, 12)) {
+        body += `<button class="slot" data-act="focus" data-id="${e.id}">${icon(e.type)}<small>📍 ${esc(ENTITIES[e.type].name)}</small></button>`;
+      }
+      if (list.length > 12) body += `<span class="dim">…还有 ${list.length - 12} 个</span>`;
+      body += '</div>';
+    }
+    return `${this.head('警报', '<span class="dim">点击定位</span>')}${body || '<div class="dim">一切正常 👍</div>'}`;
   }
 
   private renderBlueprints(g: Game): string {
@@ -770,17 +894,35 @@ export class Hud {
         <div class="dim">研究中心 ${working}/${labs.length} 台工作中</div></div>`;
     }
     let list = '';
-    for (const t of Object.values(TECHS)) {
+    // Not-yet-done techs first (current, queued, available, locked), finished ones last.
+    const order = Object.values(TECHS).sort((a, b) => {
+      const rank = (id: string) =>
+        g.researched.has(id) ? 4 : id === g.research ? 0 : g.researchQueue.includes(id) ? 1 : g.techAvailable(id) ? 2 : 3;
+      return rank(a.id) - rank(b.id);
+    });
+    for (const t of order) {
       const done = g.researched.has(t.id);
       const avail = g.techAvailable(t.id);
-      const state = done ? '✅ 已完成' : t.id === g.research ? '🔬 研究中' : avail ? '可研究' : '🔒 需要先研究：' + t.prereq.filter((p) => !g.researched.has(p)).map((p) => TECHS[p].name).join('、');
+      const qi = g.researchQueue.indexOf(t.id);
+      const state = done
+        ? '✅ 已完成'
+        : t.id === g.research
+          ? '🔬 研究中（点击暂停）'
+          : qi >= 0
+            ? `⏳ 队列第 ${qi + 1} 位（点击移出）`
+            : avail
+              ? g.research
+                ? '点击加入队列'
+                : '点击开始研究'
+              : '🔒 需要先研究：' + t.prereq.filter((p) => !g.researched.has(p)).map((p) => TECHS[p].name).join('、') + '（点击连同前置一起排队）';
       const unlocks = t.unlocks.map((r) => icon(Object.keys(RECIPES[r].out)[0], 'tiny')).join('');
-      list += `<button class="tech ${done ? 'done' : ''} ${t.id === g.research ? 'sel' : ''}" data-act="research" data-id="${t.id}" ${done || !avail ? 'disabled' : ''}>
+      list += `<button class="tech ${done ? 'done' : ''} ${t.id === g.research ? 'sel' : ''} ${qi >= 0 ? 'queued' : ''}" data-act="research" data-id="${t.id}" ${done ? 'disabled' : ''}>
         <div><b>${esc(t.name)}</b> ${unlocks} <span class="dim">${state}</span></div>
         <div class="dim">${esc(t.desc)}</div>
         <div class="dim">${packsHtml(t.packs)} × ${t.count}${g.researchUnits[t.id] ? `（已完成 ${g.researchUnits[t.id]}）` : ''}</div></button>`;
     }
-    return `${this.head('科技研究', `<span class="dim">已完成 ${g.researched.size}/${Object.keys(TECHS).length}</span>`)}${cur}
+    const queue = g.researchQueue.length ? `<div class="dim">之后：${g.researchQueue.map((q) => TECHS[q].name).join(' → ')}</div>` : '';
+    return `${this.head('科技研究', `<span class="dim">已完成 ${g.researched.size}/${Object.keys(TECHS).length}</span>`)}${cur}${queue}
       <div class="section">科技树</div><div class="techs">${list}</div>`;
   }
 

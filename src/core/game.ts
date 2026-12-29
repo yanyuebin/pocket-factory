@@ -3,9 +3,10 @@ import type { Dir, EntityType, Goal, Tech } from './data';
 import { makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
 import { Assembler, Belt, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, RocketSilo, Splitter, Underground } from './entities';
-import type { Sim, Slot } from './entities';
+import type { Sim, Slot, Status } from './entities';
 import { Inventory } from './inventory';
 import { PowerSystem } from './power';
+import { ProductionStats } from './stats';
 import { World } from './world';
 
 export interface CraftJob {
@@ -24,6 +25,17 @@ export interface ManualMine {
 }
 
 const gridKey = (x: number, y: number) => (x + 32768) * 65536 + (y + 32768);
+
+export type AlertKind = 'no-power' | 'no-fuel' | 'depleted' | 'blocked' | 'rocket-ready';
+/** Entity statuses that raise an alert. */
+const ALERT_STATUSES: Partial<Record<Status, AlertKind>> = {
+  'no-power': 'no-power',
+  disconnected: 'no-power',
+  'no-fuel': 'no-fuel',
+  depleted: 'depleted',
+  blocked: 'blocked',
+  'rocket-ready': 'rocket-ready',
+};
 
 /**
  * Plan a hand-craft against an inventory snapshot, recursively crafting missing intermediates.
@@ -94,6 +106,9 @@ export class Game implements Sim {
   /** Completed units per tech (kept when switching research). */
   researchUnits: Record<string, number> = {};
   research: string | null = null;
+  /** Techs to research after the current one, in order. */
+  researchQueue: string[] = [];
+  readonly stats = new ProductionStats();
   /** Planned buildings waiting for the construction drone (in build order). */
   ghosts: BpEntity[] = [];
   private ghostGrid = new Map<number, BpEntity>();
@@ -130,6 +145,26 @@ export class Game implements Sim {
 
   recordProduced(item: string, n = 1) {
     this.produced[item] = (this.produced[item] ?? 0) + n;
+    this.stats.add(item, n, 0);
+  }
+
+  recordConsumed(item: string, n = 1) {
+    this.stats.add(item, 0, n);
+  }
+
+  /** Machines that need attention, grouped by problem. */
+  alerts(): Map<AlertKind, Entity[]> {
+    const out = new Map<AlertKind, Entity[]>();
+    for (const e of this.entities.values()) {
+      const kind = ALERT_STATUSES[e.status];
+      if (!kind) continue;
+      // Idle poles are not interesting; inserters waiting for input are normal.
+      if (e.type === 'pole' && kind === 'no-power') continue;
+      let list = out.get(kind);
+      if (!list) out.set(kind, (list = []));
+      list.push(e);
+    }
+    return out;
   }
 
   isUnlocked(recipe: string): boolean {
@@ -158,7 +193,37 @@ export class Game implements Sim {
   setResearch(id: string | null): boolean {
     if (id !== null && !this.techAvailable(id)) return false;
     this.research = id;
+    if (id) this.researchQueue = this.researchQueue.filter((q) => q !== id);
     return true;
+  }
+
+  /**
+   * Add a tech to the end of the research queue, first queueing any missing prerequisites.
+   * Starts it immediately if nothing is being researched.
+   */
+  queueResearch(id: string): boolean {
+    if (!TECHS[id] || this.researched.has(id) || id === this.research || this.researchQueue.includes(id)) return false;
+    const add = (t: string) => {
+      if (this.researched.has(t) || t === this.research || this.researchQueue.includes(t)) return;
+      for (const p of TECHS[t].prereq) add(p);
+      this.researchQueue.push(t);
+    };
+    add(id);
+    if (!this.research) this.advanceResearch();
+    return true;
+  }
+
+  dequeueResearch(id: string) {
+    // Also drop queued techs that depended on it.
+    const drop = new Set([id]);
+    for (const q of this.researchQueue) if (TECHS[q].prereq.some((p) => drop.has(p))) drop.add(q);
+    this.researchQueue = this.researchQueue.filter((q) => !drop.has(q));
+  }
+
+  /** Start the first queued tech whose prerequisites are done. */
+  private advanceResearch() {
+    const next = this.researchQueue.find((q) => this.techAvailable(q));
+    if (next) this.setResearch(next);
   }
 
   addResearchUnit(id: string) {
@@ -173,8 +238,12 @@ export class Game implements Sim {
     this.researched.add(id);
     for (const r of t.unlocks) this.unlocked.add(r);
     delete this.researchUnits[id];
-    if (this.research === id) this.research = null;
+    this.researchQueue = this.researchQueue.filter((q) => q !== id);
     this.events.push(`研究完成：${t.name}！`);
+    if (this.research === id) {
+      this.research = null;
+      this.advanceResearch();
+    }
   }
 
   goalDone(goal: Goal): boolean {
@@ -578,6 +647,7 @@ export class Game implements Sim {
     if (this.power.dirty) this.power.rebuild(this.entities.values());
     for (const e of this.entities.values()) e.update(this);
     this.power.tick();
+    this.stats.tick();
     if (this.ghosts.length && this.tick % BALANCE.ghostBuildTicks === 0) this.buildGhosts();
     this.updateCrafting();
     this.updateManualMining();
@@ -596,6 +666,7 @@ export class Game implements Sim {
     this.craftQueue.shift();
     this.giveToPlayer(job.give);
     const r = RECIPES[job.recipe];
+    for (const [id, n] of Object.entries(r.in)) this.recordConsumed(id, n);
     for (const [id, n] of Object.entries(r.out)) this.recordProduced(id, n);
   }
 
