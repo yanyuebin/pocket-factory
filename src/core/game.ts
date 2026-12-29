@@ -1,8 +1,27 @@
-import { BALANCE, BELT_TYPES, canMineCode, daylightAt, DEFAULT_RECIPES, DX, DY, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, OIL_CODE, RECIPES, TECHS, TPS } from './data';
+import {
+  BALANCE,
+  BELT_TIERS,
+  canFastReplace,
+  canMineCode,
+  daylightAt,
+  DEFAULT_RECIPES,
+  DX,
+  DY,
+  ENTITIES,
+  GOALS,
+  HAND_RECIPE_FOR,
+  ITEMS,
+  OIL_CODE,
+  RECIPES,
+  TECHS,
+  TPS,
+  UNDERGROUND_TIER,
+  upgradeChain,
+} from './data';
 import type { Dir, EntityType, Goal, Tech } from './data';
 import { decodeBlueprint, makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
-import { Assembler, Belt, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, RocketSilo, Splitter, Underground } from './entities';
+import { Assembler, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, RocketSilo, Splitter, Underground } from './entities';
 import type { Sim, Slot, Status } from './entities';
 import { Inventory } from './inventory';
 import { PowerSystem } from './power';
@@ -32,7 +51,11 @@ type UndoOp =
   | { kind: 'remove'; data: Record<string, unknown>; refund: Record<string, number> }
   | { kind: 'rotate'; id: number; dir: Dir }
   | { kind: 'ghost'; ghost: BpEntity }
-  | { kind: 'replace'; id: number; oldType: EntityType };
+  | { kind: 'replace'; id: number; oldType: EntityType }
+  | { kind: 'mark'; id: number; prev: EntityType | null };
+
+/** Upgrade planner target: the next tier up, or the best available one. */
+export type UpgradeMode = 'next' | 'max';
 
 const MAX_UNDO = 50;
 
@@ -124,6 +147,8 @@ export class Game implements Sim {
   /** Planned buildings waiting for the construction drone (in build order). */
   ghosts: BpEntity[] = [];
   private ghostGrid = new Map<number, BpEntity>();
+  /** Buildings marked by the upgrade planner: entity id → target type (underground pairs use the entrance id). */
+  upgrades = new Map<number, EntityType>();
   blueprints: Blueprint[] = [];
   nextBlueprintId = 1;
   topology = 0;
@@ -388,8 +413,13 @@ export class Game implements Sim {
         return true;
       case 'replace': {
         const e = this.entities.get(op.id);
-        return e instanceof Belt && this.replaceBelt(e, op.oldType);
+        return !!e && this.replaceEntity(e, op.oldType) === null;
       }
+      case 'mark':
+        if (!this.entities.has(op.id)) return false;
+        if (op.prev) this.upgrades.set(op.id, op.prev);
+        else this.upgrades.delete(op.id);
+        return true;
       case 'remove': {
         const d = op.data as { id: number; type: EntityType; x: number; y: number; dir: Dir };
         const size = ENTITIES[d.type].size;
@@ -489,6 +519,7 @@ export class Game implements Sim {
       return false;
     }
     this.recording?.push({ kind: 'remove', data: JSON.parse(JSON.stringify(e.serialize())), refund });
+    this.upgrades.delete(e.id);
     if (e instanceof Underground) {
       const p = e.partnerEntity(this);
       if (p) {
@@ -522,18 +553,114 @@ export class Game implements Sim {
     e.filter = item && ITEMS[item] ? item : null;
   }
 
-  /** Swap a belt for another belt tier in place, keeping its direction and items. */
-  replaceBelt(e: Belt, type: EntityType): boolean {
-    if (!BELT_TYPES.has(type) || e.type === type || this.player.count(type) < 1) return false;
-    this.player.remove(type, 1);
-    this.entities.delete(e.id);
-    e.sim = null;
-    const n = createEntity(type, this.nextId++, e.x, e.y, e.dir) as Belt;
-    n.items = e.items;
+  /** Why `e` can't be swapped for `type` in place right now, or null if it can. */
+  replaceError(e: Entity, type: EntityType): string | null {
+    if (!canFastReplace(e.type, type)) return `${ENTITIES[e.type].name}不能替换为${ENTITIES[type].name}`;
+    const pair = e instanceof Underground ? e.partnerEntity(this) : null;
+    const need = pair ? 2 : 1;
+    if (this.player.count(type) < need) return `背包里的${ITEMS[type].name}不够（需要 ${need} 个）`;
+    if (pair && Math.abs(pair.x - e.x) + Math.abs(pair.y - e.y) > BELT_TIERS[UNDERGROUND_TIER[type]].range) {
+      return '两端距离超出该地下传送带的最远距离';
+    }
+    if (e instanceof Chest && e.inv.usedSlots() > (createEntity(type, 0, 0, 0, 0) as Chest).inv.slots) return '箱子里的物品放不进更小的箱子';
+    return null;
+  }
+
+  /**
+   * Swap a building for another tier of the same kind in place (fast replace), keeping its id,
+   * direction, settings and contents. Underground pairs are swapped together.
+   * Returns an error message, or null on success.
+   */
+  replaceEntity(e: Entity, type: EntityType): string | null {
+    const err = this.replaceError(e, type);
+    if (err) return err;
+    const oldType = e.type;
+    const pair = e instanceof Underground ? e.partnerEntity(this) : null;
+    const halves = pair ? [e, pair] : [e];
+    this.player.remove(type, halves.length);
+    if (!this.player.canAddAll({ [oldType]: halves.length })) {
+      this.player.add(type, halves.length);
+      return '背包空间不足';
+    }
+    for (const h of halves) this.swapEntity(h, type);
+    this.giveToPlayer({ [oldType]: halves.length });
+    this.recording?.push({ kind: 'replace', id: e.id, oldType });
+    return null;
+  }
+
+  private swapEntity(old: Entity, type: EntityType) {
+    const data = old.serialize();
+    old.sim = null;
+    old.net = null;
+    this.upgrades.delete(old.id);
+    const n = createEntity(type, old.id, old.x, old.y, old.dir);
+    n.load(data);
     this.addEntity(n);
-    this.giveToPlayer({ [e.type]: 1 });
-    this.recording?.push({ kind: 'replace', id: n.id, oldType: e.type });
-    return true;
+    this.power.dirty = true;
+  }
+
+  // ------------------------------------------------------------ upgrade planner
+
+  /** The tier an upgrade planner would turn `type` into (only unlocked or owned tiers), or null. */
+  upgradeTargetFor(type: EntityType, mode: UpgradeMode = 'next'): EntityType | null {
+    const chain = upgradeChain(type);
+    if (!chain) return null;
+    const above = chain.slice(chain.indexOf(type) + 1).filter((t) => this.isUnlocked(t) || this.player.count(t) > 0);
+    return (mode === 'next' ? above[0] : above[above.length - 1]) ?? null;
+  }
+
+  /** Underground pairs share one mark, stored on the entrance. */
+  private markId(e: Entity): number {
+    return e instanceof Underground && e.mode === 'out' && e.partner !== null ? e.partner : e.id;
+  }
+
+  /** Target type the entity (or its underground partner) is marked to upgrade to. */
+  upgradeMark(e: Entity): EntityType | undefined {
+    return this.upgrades.get(this.markId(e));
+  }
+
+  private setMark(id: number, type: EntityType | null) {
+    this.recording?.push({ kind: 'mark', id, prev: this.upgrades.get(id) ?? null });
+    if (type) this.upgrades.set(id, type);
+    else this.upgrades.delete(id);
+  }
+
+  /**
+   * Upgrade planner: mark every upgradable building in the box. If nothing new could be marked,
+   * the box instead clears existing marks (drag again to cancel).
+   */
+  markUpgradeArea(x0: number, y0: number, x1: number, y1: number, mode: UpgradeMode = 'next'): { marked: number; cleared: number } {
+    const [ax, bx] = [Math.min(x0, x1), Math.max(x0, x1)];
+    const [ay, by] = [Math.min(y0, y1), Math.max(y0, y1)];
+    const targets = new Map<number, Entity>();
+    for (let y = ay; y <= by; y++) {
+      for (let x = ax; x <= bx; x++) {
+        const e = this.entityAt(x, y);
+        if (e) targets.set(this.markId(e), this.entities.get(this.markId(e)) ?? e);
+      }
+    }
+    let marked = 0;
+    for (const [id, e] of targets) {
+      const t = this.upgradeTargetFor(e.type, mode);
+      if (!t || this.upgrades.get(id) === t) continue;
+      this.setMark(id, t);
+      marked++;
+    }
+    let cleared = 0;
+    if (marked === 0) {
+      for (const id of targets.keys()) {
+        if (!this.upgrades.has(id)) continue;
+        this.setMark(id, null);
+        cleared++;
+      }
+    }
+    return { marked, cleared };
+  }
+
+  /** Items the construction drone needs for one upgrade mark. */
+  private upgradeCost(id: number): number {
+    const e = this.entities.get(id);
+    return e instanceof Underground && e.partner !== null ? 2 : 1;
   }
 
   setChestLimit(e: Chest, limit: number | null) {
@@ -567,32 +694,65 @@ export class Game implements Sim {
     for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) this.ghostGrid.delete(gridKey(gh.x + dx, gh.y + dy));
   }
 
+  /** Cancel all planned construction: ghosts and upgrade marks. */
   cancelGhosts() {
     for (const gh of [...this.ghosts]) this.removeGhost(gh);
+    this.upgrades.clear();
   }
 
-  /** Items still needed to finish all ghosts. */
+  /** Items still needed to finish all ghosts and upgrades. */
   ghostNeeds(): Record<string, number> {
     const need: Record<string, number> = {};
     for (const gh of this.ghosts) need[gh.type] = (need[gh.type] ?? 0) + 1;
+    for (const [id, t] of this.upgrades) need[t] = (need[t] ?? 0) + this.upgradeCost(id);
     return need;
   }
 
-  /** Construction drone: build the first ghost we have the item for. */
-  private buildGhosts() {
+  /** Construction drone: build one ghost, or else perform one upgrade, that we have the items for. */
+  private runDrone() {
+    // Drone work is not a player gesture, so keep it out of any open undo step.
+    const rec = this.recording;
+    this.recording = null;
+    try {
+      if (!this.buildGhosts()) this.performUpgrade();
+    } finally {
+      this.recording = rec;
+    }
+  }
+
+  private performUpgrade() {
+    for (const [id, t] of this.upgrades) {
+      const e = this.entities.get(id);
+      if (!e || !canFastReplace(e.type, t)) {
+        this.upgrades.delete(id);
+        continue;
+      }
+      if (this.player.count(t) < this.upgradeCost(id)) continue;
+      const err = this.replaceEntity(e, t);
+      if (err) {
+        this.upgrades.delete(id);
+        this.events.push(`无法升级${ENTITIES[e.type].name}：${err}`);
+      }
+      return;
+    }
+  }
+
+  /** Build the first ghost we have the item for. Returns whether the drone did anything. */
+  private buildGhosts(): boolean {
     for (const gh of this.ghosts) {
       if (this.player.count(gh.type) < 1) continue;
       this.removeGhost(gh);
       const e = this.place(gh.type, gh.x, gh.y, gh.dir, true, gh.mode);
       if (typeof e === 'string') {
         this.events.push(`无法建造${ITEMS[gh.type].name}：${e}`);
-        return;
+        return true;
       }
       if (e instanceof Assembler && gh.recipe && this.isUnlocked(gh.recipe)) e.setRecipe(gh.recipe);
       if ((e instanceof Splitter || e instanceof Inserter) && gh.filter) this.setFilter(e, gh.filter);
       if (e instanceof Chest && gh.limit !== undefined && gh.limit !== null) this.setChestLimit(e, gh.limit);
-      return;
+      return true;
     }
+    return false;
   }
 
   /** Copy every entity overlapping the rectangle into a new blueprint. */
@@ -771,7 +931,7 @@ export class Game implements Sim {
     for (const e of this.entities.values()) e.update(this);
     this.power.tick(this.daylight());
     this.stats.tick();
-    if (this.ghosts.length && this.tick % BALANCE.ghostBuildTicks === 0) this.buildGhosts();
+    if ((this.ghosts.length || this.upgrades.size) && this.tick % BALANCE.ghostBuildTicks === 0) this.runDrone();
     this.updateCrafting();
     this.updateManualMining();
   }

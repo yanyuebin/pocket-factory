@@ -51,8 +51,8 @@ export interface Overlay {
   showPower: boolean;
   /** Blueprint being positioned for pasting (top-left in tiles). */
   bpPreview: { bp: Blueprint; x: number; y: number } | null;
-  /** Rectangle being dragged out to create a blueprint or deconstruct an area. */
-  selectRect: { x0: number; y0: number; x1: number; y1: number; decon?: boolean } | null;
+  /** Rectangle being dragged out to create a blueprint, deconstruct or upgrade an area. */
+  selectRect: { x0: number; y0: number; x1: number; y1: number; mode: 'copy' | 'decon' | 'upgrade' } | null;
 }
 
 const STATUS_COLOR: Record<string, string> = {
@@ -535,6 +535,36 @@ export class Renderer {
       const have = g.player.count(gh.type) > 0;
       this.drawPlanned(gh.type, gh.x, gh.y, gh.dir, have ? 'rgba(77,170,255,0.30)' : 'rgba(140,140,170,0.25)');
     }
+    for (const [id, t] of g.upgrades) {
+      const e = g.entities.get(id);
+      if (!e) continue;
+      const have = g.player.count(t) > 0;
+      const halves = e instanceof Underground ? [e, e.partnerEntity(g)] : [e];
+      for (const h of halves) {
+        if (!h || h.x > x1 || h.y > y1 || h.x + h.size < x0 || h.y + h.size < y0) continue;
+        this.drawUpgradeBadge(h.x + h.size - 0.3, h.y + 0.3, have);
+      }
+    }
+  }
+
+  /** Small "marked for upgrade" arrow badge. */
+  private drawUpgradeBadge(cx: number, cy: number, have: boolean) {
+    const ctx = this.ctx;
+    ctx.fillStyle = have ? 'rgba(60,200,110,0.95)' : 'rgba(130,140,160,0.9)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 0.24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 0.15);
+    ctx.lineTo(cx + 0.13, cy + 0.02);
+    ctx.lineTo(cx + 0.05, cy + 0.02);
+    ctx.lineTo(cx + 0.05, cy + 0.14);
+    ctx.lineTo(cx - 0.05, cy + 0.14);
+    ctx.lineTo(cx - 0.05, cy + 0.02);
+    ctx.lineTo(cx - 0.13, cy + 0.02);
+    ctx.closePath();
+    ctx.fill();
   }
 
   private drawBlueprintPreview(g: Game, p: NonNullable<Overlay['bpPreview']>) {
@@ -558,9 +588,10 @@ export class Renderer {
     const y = Math.min(r.y0, r.y1);
     const w = Math.abs(r.x1 - r.x0) + 1;
     const h = Math.abs(r.y1 - r.y0) + 1;
-    ctx.fillStyle = r.decon ? 'rgba(255,80,60,0.15)' : 'rgba(90,220,120,0.15)';
+    const rgb = r.mode === 'decon' ? '255,85,65' : r.mode === 'upgrade' ? '80,175,255' : '90,220,120';
+    ctx.fillStyle = `rgba(${rgb},0.15)`;
     ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = r.decon ? 'rgba(255,90,70,0.95)' : 'rgba(90,220,120,0.95)';
+    ctx.strokeStyle = `rgba(${rgb},0.95)`;
     ctx.lineWidth = 0.06;
     ctx.setLineDash([0.2, 0.12]);
     ctx.strokeRect(x, y, w, h);

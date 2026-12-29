@@ -3,6 +3,7 @@ import { decodeBlueprint, encodeBlueprint } from '../src/core/blueprint';
 import type { Dir, EntityType } from '../src/core/data';
 import { Assembler, Belt, Chest, Entity, Underground } from '../src/core/entities';
 import { Game } from '../src/core/game';
+import { deserialize, serialize } from '../src/core/save';
 
 const SEED = 12345;
 const E = 1;
@@ -71,7 +72,7 @@ describe('undo', () => {
 
     g.player.add('fast-belt', 1);
     g.undoBegin();
-    g.replaceBelt(b, 'fast-belt');
+    g.replaceEntity(b, 'fast-belt');
     g.undoEnd();
     expect(g.entityAt(0, 0)!.type).toBe('fast-belt');
     g.undo();
@@ -106,6 +107,106 @@ describe('undo', () => {
     g.player.remove('chest', 1); // used elsewhere
     expect(g.undo()).toMatch('1 项无法恢复');
     expect(g.entityAt(0, 0)).toBeUndefined();
+  });
+});
+
+describe('fast replace', () => {
+  it('swaps machines in place keeping id, recipe and contents; undo swaps back', () => {
+    const g = new Game(SEED);
+    const asm = put<Assembler>(g, 'assembler', 0, 0);
+    g.setRecipe(asm, 'iron-gear');
+    asm.insert('iron-plate');
+    g.player.add('assembler-2', 1);
+    g.undoBegin();
+    expect(g.replaceEntity(asm, 'assembler-2')).toBeNull();
+    g.undoEnd();
+    const up = g.entityAt(1, 1) as Assembler;
+    expect(up.type).toBe('assembler-2');
+    expect(up.id).toBe(asm.id);
+    expect(up.recipe).toBe('iron-gear');
+    expect(up.inputs['iron-plate']).toBe(1);
+    expect(g.player.toJSON()).toEqual({ assembler: 1 });
+    expect(g.replaceEntity(up, 'chemical-plant')).toMatch('不能替换');
+    g.undo();
+    expect(g.entityAt(1, 1)!.type).toBe('assembler');
+    expect(g.player.toJSON()).toEqual({ 'assembler-2': 1 });
+  });
+
+  it('refuses to squeeze a full steel chest into an iron chest', () => {
+    const g = new Game(SEED);
+    const c = put<Chest>(g, 'steel-chest', 0, 0);
+    c.inv.add('stone', 50 * 20);
+    g.player.add('chest', 1);
+    expect(g.replaceEntity(c, 'chest')).toMatch('放不进');
+    expect(g.entityAt(0, 0)!.type).toBe('steel-chest');
+  });
+
+  it('upgrades both halves of an underground pair together, keeping items in the tunnel', () => {
+    const g = new Game(SEED);
+    const a = put<Underground>(g, 'underground', 0, 0, E);
+    const z = put<Underground>(g, 'underground', 5, 0, E);
+    a.insert('coal');
+    g.player.add('fast-underground', 1);
+    expect(g.replaceEntity(z, 'fast-underground')).toMatch('需要 2 个');
+    g.player.add('fast-underground', 1);
+    expect(g.replaceEntity(z, 'fast-underground')).toBeNull();
+    const [na, nz] = [g.entityAt(0, 0) as Underground, g.entityAt(5, 0) as Underground];
+    expect([na.type, nz.type]).toEqual(['fast-underground', 'fast-underground']);
+    expect([na.partner, nz.partner, nz.mode]).toEqual([z.id, a.id, 'out']);
+    expect(na.items.map((i) => i.item)).toEqual(['coal']);
+    expect(g.player.count('underground')).toBe(2);
+  });
+
+  it('powers an inserter upgraded to a fast inserter', () => {
+    const g = new Game(SEED);
+    put(g, 'inserter', 0, 0, E);
+    put(g, 'pole', 1, 0);
+    g.player.add('fast-inserter', 1);
+    g.replaceEntity(g.entityAt(0, 0)!, 'fast-inserter');
+    g.update();
+    expect(g.entityAt(0, 0)!.net).not.toBeNull();
+  });
+});
+
+describe('upgrade planner', () => {
+  it('marks unlocked upgrades in a box, and the drone swaps them when items arrive', () => {
+    const g = new Game(SEED);
+    put(g, 'belt', 0, 0, E);
+    put(g, 'belt', 1, 0, E);
+    put(g, 'lab', 0, 2); // nothing to upgrade to
+    expect(g.markUpgradeArea(0, 0, 3, 4)).toEqual({ marked: 0, cleared: 0 }); // fast belts still locked
+    g.completeResearch('logistics-2');
+    g.completeResearch('logistics-3');
+    expect(g.markUpgradeArea(0, 0, 3, 4, 'next')).toEqual({ marked: 2, cleared: 0 });
+    expect(g.upgrades.get(g.entityAt(0, 0)!.id)).toBe('fast-belt');
+    expect(g.markUpgradeArea(0, 0, 3, 4, 'max')).toEqual({ marked: 2, cleared: 0 });
+    expect(g.ghostNeeds()).toEqual({ 'express-belt': 2 });
+    for (let i = 0; i < 60; i++) g.update();
+    expect(g.entityAt(0, 0)!.type).toBe('belt'); // waits for items
+    g.player.add('express-belt', 2);
+    for (let i = 0; i < 60; i++) g.update();
+    expect([g.entityAt(0, 0)!.type, g.entityAt(1, 0)!.type]).toEqual(['express-belt', 'express-belt']);
+    expect(g.upgrades.size).toBe(0);
+    expect(g.player.count('belt')).toBe(2);
+  });
+
+  it('dragging over marked buildings again cancels; marking is undoable and saved', () => {
+    const g = new Game(SEED);
+    put(g, 'chest', 0, 0);
+    const a = put<Underground>(g, 'underground', 0, 2, E);
+    put(g, 'underground', 3, 2, E);
+    g.completeResearch('steel-processing');
+    g.completeResearch('logistics-2');
+    g.undoBegin();
+    expect(g.markUpgradeArea(0, 0, 3, 2)).toEqual({ marked: 2, cleared: 0 }); // the pair counts once
+    g.undoEnd();
+    expect(g.ghostNeeds()).toEqual({ 'steel-chest': 1, 'fast-underground': 2 });
+    const back = deserialize(JSON.parse(JSON.stringify(serialize(g))));
+    expect([...back.upgrades]).toEqual([...g.upgrades]);
+    expect(g.markUpgradeArea(3, 2, 3, 2)).toEqual({ marked: 0, cleared: 1 }); // exit half clears the pair's mark
+    expect(g.upgrades.has(a.id)).toBe(false);
+    g.undo();
+    expect(g.upgrades.size).toBe(0);
   });
 });
 

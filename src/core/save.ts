@@ -1,4 +1,4 @@
-import { ENTITIES, TECHS } from './data';
+import { canFastReplace, ENTITIES, TECHS } from './data';
 import type { Blueprint, BpEntity } from './blueprint';
 import type { ProductionStats } from './stats';
 import type { Dir, EntityType } from './data';
@@ -27,6 +27,7 @@ export interface SaveData {
   researchQueue?: string[];
   stats?: ReturnType<ProductionStats['serialize']>;
   ghosts?: BpEntity[];
+  upgrades?: [number, EntityType][];
   blueprints?: Blueprint[];
   nextBlueprintId?: number;
   launches?: number;
@@ -52,6 +53,7 @@ export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
     researchQueue: g.researchQueue,
     stats: g.stats.serialize(),
     ghosts: g.ghosts,
+    upgrades: [...g.upgrades],
     blueprints: g.blueprints,
     nextBlueprintId: g.nextBlueprintId,
     launches: g.launches,
@@ -83,6 +85,10 @@ export function deserialize(data: SaveData): Game {
   }
   g.nextId = Math.max(g.nextId, data.nextId ?? 1);
   for (const gh of data.ghosts ?? []) if (ENTITIES[gh.type]) g.placeGhost(gh);
+  for (const [id, t] of data.upgrades ?? []) {
+    const e = g.entities.get(id);
+    if (e && canFastReplace(e.type, t)) g.upgrades.set(id, t);
+  }
   g.blueprints = (data.blueprints ?? []).filter((b) => b.entities.every((e) => ENTITIES[e.type]));
   g.nextBlueprintId = data.nextBlueprintId ?? g.blueprints.length + 1;
   g.launches = data.launches ?? 0;

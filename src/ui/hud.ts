@@ -3,6 +3,7 @@ import {
   BALANCE,
   BELT_TYPES,
   BUILD_ORDER,
+  canFastReplace,
   CRAFT_RECIPES,
   ENTITIES,
   GOALS,
@@ -37,7 +38,7 @@ import {
   STATUS_TEXT,
 } from '../core/entities';
 import { Game } from '../core/game';
-import type { AlertKind } from '../core/game';
+import type { AlertKind, UpgradeMode } from '../core/game';
 import type { InputHandlers } from '../input/input';
 import type { Overlay } from '../render/renderer';
 
@@ -46,6 +47,7 @@ export type Tool =
   | { kind: 'build'; type: EntityType }
   | { kind: 'delete' }
   | { kind: 'decon' }
+  | { kind: 'upgrade' }
   | { kind: 'bp-select' }
   | { kind: 'paste'; bp: Blueprint };
 type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research' | 'blueprints' | 'stats' | 'alerts';
@@ -174,6 +176,7 @@ export class Hud {
   private alertCache = new Map<AlertKind, Entity[]>();
   private lastAlertScan = 0;
   private dragLast: [number, number] | null = null;
+  private upgradeMode: UpgradeMode = localStorage.getItem('pf-upgrade-mode') === 'max' ? 'max' : 'next';
 
   constructor(
     private root: HTMLElement,
@@ -286,6 +289,11 @@ export class Hud {
       }
     }
     if (this.selected && !g.entities.has(this.selected.id)) this.closePanel();
+    else if (this.selected && g.entities.get(this.selected.id) !== this.selected) {
+      // Replaced in place (upgrade): follow the new entity.
+      this.selected = this.overlay.selected = g.entities.get(this.selected.id)!;
+      this.refresh(true);
+    }
     const t = this.tool;
     this.overlay.showPower =
       (t.kind === 'build' && !!ENTITIES[t.type].power) || (this.selected !== null && !!ENTITIES[this.selected.type].power);
@@ -317,8 +325,8 @@ export class Hud {
       const t = this.tool;
       const tx = Math.floor(wx);
       const ty = Math.floor(wy);
-      if (t.kind === 'bp-select' || t.kind === 'decon') {
-        this.overlay.selectRect = { x0: tx, y0: ty, x1: tx, y1: ty, decon: t.kind === 'decon' };
+      if (t.kind === 'bp-select' || t.kind === 'decon' || t.kind === 'upgrade') {
+        this.overlay.selectRect = { x0: tx, y0: ty, x1: tx, y1: ty, mode: t.kind === 'bp-select' ? 'copy' : t.kind };
         return true;
       }
       if (t.kind === 'paste') {
@@ -367,11 +375,15 @@ export class Hud {
       const r = this.overlay.selectRect;
       if (r) {
         this.overlay.selectRect = null;
-        if (r.decon) {
+        if (r.mode === 'decon') {
           g.undoBegin();
           const res = g.deconstructArea(r.x0, r.y0, r.x1, r.y1);
           g.undoEnd();
           this.toast(res.failed ? `已拆除 ${res.removed} 个，${res.failed} 个因背包已满未拆除` : `已拆除 ${res.removed} 个建筑（可点 ↶ 撤销）`);
+        } else if (r.mode === 'upgrade') {
+          g.undoBegin();
+          this.markUpgrades(r.x0, r.y0, r.x1, r.y1);
+          g.undoEnd();
         } else {
           this.finishSelection(r.x0, r.y0, r.x1, r.y1);
         }
@@ -387,6 +399,14 @@ export class Hud {
     const bp = this.tool.bp;
     this.overlay.bpPreview = { bp, x: tx - Math.floor(bp.w / 2), y: ty - Math.floor(bp.h / 2) };
     this.refresh(false);
+  }
+
+  private markUpgrades(x0: number, y0: number, x1: number, y1: number) {
+    const g = this.game();
+    const res = g.markUpgradeArea(x0, y0, x1, y1, this.upgradeMode);
+    if (res.marked) this.toast(`已标记 ${res.marked} 个建筑待升级，无人机会用背包里的物品自动替换`);
+    else if (res.cleared) this.toast(`已取消 ${res.cleared} 个升级标记`);
+    else this.toast('这里没有可升级的建筑（需要先研究更高级的版本）');
   }
 
   private finishSelection(x0: number, y0: number, x1: number, y1: number) {
@@ -408,7 +428,10 @@ export class Hud {
     const [x, y] = Game.anchor(t.type, tx, ty);
     const g = this.game();
     const existing = g.entityAt(tx, ty);
-    const ok = !g.canPlace(t.type, x, y) || (existing?.type === t.type && ENTITIES[t.type].rotatable);
+    const ok =
+      !g.canPlace(t.type, x, y) ||
+      (existing?.type === t.type && ENTITIES[t.type].rotatable) ||
+      (!!existing && !g.replaceError(existing, t.type));
     this.overlay.ghost = { type: t.type, x, y, dir: this.dir, ok };
   }
 
@@ -434,12 +457,17 @@ export class Hud {
     }
     const existing = g.entityAt(tx, ty);
     if (existing) {
-      if (existing instanceof Belt && BELT_TYPES.has(t.type)) {
-        // Dragging over a belt of another tier upgrades/downgrades it in place (fast replace).
-        if (existing.type !== t.type) g.replaceBelt(existing, t.type);
-        const now = g.entityAt(tx, ty);
-        if (now) g.rotate(now, this.dir);
+      // Dragging over another tier of the same building swaps it in place (fast replace).
+      if (canFastReplace(existing.type, t.type)) {
+        const err = g.replaceEntity(existing, t.type);
+        if (err && g.player.count(t.type) < 1) {
+          this.toast(err);
+          this.dragLast = null;
+          return;
+        }
       }
+      const now = g.entityAt(tx, ty);
+      if (now instanceof Belt && BELT_TYPES.has(t.type)) g.rotate(now, this.dir);
       return;
     }
     const res = g.place(t.type, tx, ty, this.dir);
@@ -461,6 +489,10 @@ export class Hud {
       this.finishSelection(tx, ty, tx, ty);
       return;
     }
+    if (t.kind === 'upgrade') {
+      this.markUpgrades(tx, ty, tx, ty);
+      return;
+    }
     if (t.kind === 'delete') {
       if (e) {
         if (g.remove(e)) this.toast(`已拆除 ${ENTITIES[e.type].name}`);
@@ -476,8 +508,9 @@ export class Hud {
         this.dir = e.dir;
         return;
       }
-      if (e instanceof Belt && BELT_TYPES.has(t.type)) {
-        if (!g.replaceBelt(e, t.type)) this.toast(`背包里没有${ITEMS[t.type].name}`);
+      if (e && canFastReplace(e.type, t.type)) {
+        const err = g.replaceEntity(e, t.type);
+        if (err) this.toast(err);
         return;
       }
       if (e) {
@@ -554,6 +587,25 @@ export class Hud {
         this.setTool(this.tool.kind === 'decon' ? { kind: 'hand' } : { kind: 'decon' });
         if (this.tool.kind === 'decon') this.toast('单指拖动框选要拆除的区域（双指平移）');
         break;
+      case 'tool-upgrade':
+        this.setTool(this.tool.kind === 'upgrade' ? { kind: 'hand' } : { kind: 'upgrade' });
+        if (this.tool.kind === 'upgrade') this.toast('单指拖动框选要升级的建筑；再框一次已标记的区域可取消');
+        break;
+      case 'upgrade-mode':
+        this.upgradeMode = this.upgradeMode === 'next' ? 'max' : 'next';
+        localStorage.setItem('pf-upgrade-mode', this.upgradeMode);
+        break;
+      case 'upgrade-one': {
+        const to = e && g.upgradeTargetFor(e.type);
+        if (!e || !to) break;
+        const err = g.replaceEntity(e, to);
+        if (err) this.toast(err);
+        else {
+          this.selected = this.overlay.selected = g.entities.get(e.id) ?? null;
+          this.toast(`已升级为${ENTITIES[to].name}`);
+        }
+        break;
+      }
       case 'undo':
         this.toast(g.undo());
         break;
@@ -844,9 +896,15 @@ export class Hud {
         <button data-act="rotate">⟳</button><button class="ok" data-act="bp-confirm">✔ 放置</button><button data-act="bp-cancel">✕</button></div>`;
     } else if (t.kind === 'bp-select') {
       html += `<div class="chip">⬚ 拖动框选要复制的区域 <button data-act="bp-cancel">✕</button></div>`;
+    } else if (t.kind === 'upgrade') {
+      html += `<div class="chip">⬆ 框选升级 · 目标 <button data-act="upgrade-mode">${this.upgradeMode === 'next' ? '下一级' : '最高级'}</button>
+        <button data-act="bp-cancel">✕</button></div>`;
     }
     if (g.ghosts.length) {
       html += `<div class="chip">🛸 待建 ${g.ghosts.length} <button data-act="open-bp">查看</button></div>`;
+    }
+    if (g.upgrades.size) {
+      html += `<div class="chip">⬆ 待升级 ${g.upgrades.size} <button data-act="open-bp">查看</button></div>`;
     }
     let alertCount = 0;
     for (const list of this.alertCache.values()) alertCount += list.length;
@@ -875,6 +933,7 @@ export class Hud {
     html += btn('undo', '<span class="emoji">↶</span><small>撤销</small>', false, g.canUndo() ? '' : 'disabled');
     html += btn('tool-delete', '<span class="emoji">🗑</span><small>拆除</small>', t.kind === 'delete');
     html += btn('tool-decon', '<span class="emoji">⬚</span><small>框拆</small>', t.kind === 'decon');
+    html += btn('tool-upgrade', '<span class="emoji">⬆</span><small>升级</small>', t.kind === 'upgrade');
     html += btn('open-bp', '<span class="emoji">📋</span><small>蓝图</small>', this.panel === 'blueprints' || t.kind === 'paste' || t.kind === 'bp-select');
     html += btn('open-research', `<span class="emoji">🔬</span><small>研究</small>${g.research ? '<b class="badge">…</b>' : ''}`, this.panel === 'research');
     html += btn('open-inv', '<span class="emoji">🎒</span><small>背包</small>', this.panel === 'inventory');
@@ -954,12 +1013,13 @@ export class Hud {
         <div class="row"><button class="wide" data-act="bp-use" data-id="${bp.id}">使用</button><button class="wide" data-act="bp-export" data-id="${bp.id}">导出</button><button class="wide danger" data-act="bp-delete" data-id="${bp.id}">删除</button></div></div>`;
     }
     const needs = g.ghostNeeds();
-    const ghosts = g.ghosts.length
-      ? `<div class="section">待建造虚影 ${g.ghosts.length} 个（无人机会从背包取物品自动建造）</div>
+    const planned = [g.ghosts.length ? `虚影 ${g.ghosts.length} 个` : '', g.upgrades.size ? `升级 ${g.upgrades.size} 处` : ''].filter(Boolean).join('、');
+    const ghosts = planned
+      ? `<div class="section">待建造：${planned}（无人机会从背包取物品自动完成）</div>
          <div class="stats">${Object.entries(needs)
            .map(([id, n]) => `<span class="stat">${icon(id, 'tiny')}${Math.min(g.player.count(id), n)}/${n}</span>`)
            .join(' ')}</div>
-         <div class="row"><button class="wide" data-act="ghosts-craft">🔨 制造缺少的物品</button><button class="wide danger" data-act="ghosts-cancel">取消全部虚影</button></div>`
+         <div class="row"><button class="wide" data-act="ghosts-craft">🔨 制造缺少的物品</button><button class="wide danger" data-act="ghosts-cancel">全部取消</button></div>`
       : '';
     return `${this.head('蓝图', `<span class="dim">${g.blueprints.length}/${BALANCE.maxBlueprints}</span>`)}
       <div class="row"><button class="wide" data-act="bp-select">⬚ 框选新蓝图</button><button class="wide" data-act="bp-import">📥 导入字符串</button></div>
@@ -1064,6 +1124,7 @@ export class Hud {
         <li>📋 蓝图：框选一片建筑即可复制，拖动摆放、⟳ 旋转、✔ 放置成虚影，建造无人机会用背包物品自动建好。</li>
         <li>🛢 石油：原油井在出生点北方（紫色圆点），抽油机把原油按“桶”输出到传送带；炼油厂炼成石油气，化工厂做塑料、硫磺、固体燃料（不需要管道）。</li>
         <li>🚀 终局：研究火箭发射井，送入低密度结构、火箭燃料、火箭控制单元造出 20 个零件，然后点发射！</li>
+        <li>⬆ 升级：选中高级建筑点/拖过低级同类即可原地替换（保留方向、配方和物品）；⬆ 工具框选一片区域，无人机会自动逐个升级。</li>
         <li>游戏自动保存；离开后回来会补算最多 10 分钟的产量。</li>
       </ul>`;
   }
@@ -1081,8 +1142,10 @@ export class Hud {
   private renderEntity(g: Game, e: Entity): string {
     const def = ENTITIES[e.type];
     const st = `<span class="st st-${e.status}">${STATUS_TEXT[e.status]}</span>`;
+    const up = g.upgradeTargetFor(e.type);
     const actions = `<div class="row">
       ${def.rotatable && !(e instanceof Underground) ? `<button class="wide" data-act="rotate">⟳ 旋转（${DIR_NAMES[e.dir]}）</button>` : ''}
+      ${up ? `<button class="wide" data-act="upgrade-one">⬆ ${esc(TOOL_LABEL[up])}（${g.player.count(up)}）</button>` : ''}
       <button class="wide" data-act="pipette">🖊 建造同款</button>
       <button class="wide danger" data-act="remove">拆除</button></div>`;
     let body = '';

@@ -53,6 +53,31 @@ export const UNDERGROUND_TIER: Record<string, string> = {
 export const BELT_TYPES = new Set<EntityType>(['belt', 'fast-belt', 'express-belt']);
 export const UNDERGROUND_TYPES = new Set<EntityType>(['underground', 'fast-underground', 'express-underground']);
 export const INSERTER_TYPES = new Set<EntityType>(['inserter', 'fast-inserter', 'long-inserter', 'filter-inserter', 'stack-inserter']);
+
+/**
+ * Same-size buildings that can replace each other in place (fast replace / upgrade planner),
+ * keeping position, direction, settings and contents. Ordered from lowest to highest tier.
+ */
+export const UPGRADE_CHAINS: readonly (readonly EntityType[])[] = [
+  ['belt', 'fast-belt', 'express-belt'],
+  ['underground', 'fast-underground', 'express-underground'],
+  ['inserter', 'fast-inserter'],
+  ['chest', 'steel-chest'],
+  ['furnace', 'steel-furnace'],
+  ['assembler', 'assembler-2', 'assembler-3'],
+  ['pole', 'medium-pole'],
+];
+const CHAIN_OF = new Map<EntityType, readonly EntityType[]>(UPGRADE_CHAINS.flatMap((c) => c.map((t) => [t, c] as const)));
+
+/** The upgrade chain containing `type`, if any. */
+export function upgradeChain(type: EntityType): readonly EntityType[] | undefined {
+  return CHAIN_OF.get(type);
+}
+
+/** Can a building of type `a` be swapped in place for type `b`? */
+export function canFastReplace(a: EntityType, b: EntityType): boolean {
+  return a !== b && !!CHAIN_OF.get(a)?.includes(b);
+}
 export type ItemShape = 'ore' | 'plate' | 'part' | 'building' | 'fluid';
 
 export interface ItemDef {
