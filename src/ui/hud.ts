@@ -1,4 +1,4 @@
-import { BALANCE, BUILD_ORDER, CRAFT_RECIPES, ENTITIES, GOALS, ITEMS, RECIPES, TECHS } from '../core/data';
+import { BALANCE, BUILD_ORDER, CRAFT_RECIPES, ENTITIES, GOALS, ITEMS, RECIPES, ROCKET_PART, SCIENCE_PACKS, TECHS } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
 import { bpCost, rotateBlueprint } from '../core/blueprint';
 import type { Blueprint } from '../core/blueprint';
@@ -15,6 +15,7 @@ import {
   BurnerDrill,
   Splitter,
   Underground,
+  RocketSilo,
   STATUS_TEXT,
 } from '../core/entities';
 import { Game } from '../core/game';
@@ -32,7 +33,11 @@ type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research' | 'blueprints
 /** 1x1 buildings that can be laid continuously by dragging. */
 const DRAG_TYPES = new Set<EntityType>(['belt', 'inserter', 'fast-inserter']);
 /** Items offered as splitter filters. */
-const FILTER_ITEMS = ['coal', 'stone', 'iron-ore', 'copper-ore', 'iron-plate', 'copper-plate', 'steel-plate', 'iron-gear', 'copper-cable', 'circuit', 'red-science', 'green-science'];
+const FILTER_ITEMS = [
+  'coal', 'stone', 'iron-ore', 'copper-ore', 'iron-plate', 'copper-plate', 'steel-plate', 'iron-gear', 'copper-cable', 'circuit',
+  'crude-oil', 'petroleum', 'plastic', 'sulfur', 'solid-fuel', 'advanced-circuit', 'engine',
+  'red-science', 'green-science', 'blue-science', 'lds', 'rocket-fuel', 'rcu',
+];
 
 export interface HudActions {
   save(): void;
@@ -57,6 +62,10 @@ const TOOL_LABEL: Record<EntityType, string> = {
   generator: '发电机',
   pole: '电线杆',
   lab: '研究中心',
+  pumpjack: '抽油机',
+  refinery: '炼油厂',
+  'chemical-plant': '化工厂',
+  'rocket-silo': '发射井',
 };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -98,7 +107,7 @@ export class Hud {
   private dragLast: [number, number] | null = null;
 
   constructor(
-    root: HTMLElement,
+    private root: HTMLElement,
     private game: () => Game,
     private actions: HudActions,
   ) {
@@ -166,10 +175,37 @@ export class Hud {
     this.refresh(true);
   }
 
+  /** Full-screen celebration after the first rocket launch. */
+  showVictory() {
+    const g = this.game();
+    const minutes = Math.floor(g.tick / 3600);
+    const total = Object.entries(g.produced)
+      .filter(([id]) => ITEMS[id])
+      .reduce((s, [, n]) => s + n, 0);
+    const el = document.createElement('div');
+    el.className = 'victory';
+    el.innerHTML = `<div class="victory-card">
+      <div class="victory-rocket">🚀</div>
+      <h2>火箭发射成功！</h2>
+      <p>你从一块石头开始，建起了能把火箭送上天的工厂。</p>
+      <div class="stats"><span class="stat">⏱ ${minutes} 分钟</span><span class="stat">🏭 ${g.entities.size} 个建筑</span>
+        <span class="stat">📦 累计生产 ${fmt(total)} 个物品</span><span class="stat">🔬 ${g.researched.size}/${Object.keys(TECHS).length} 项研究</span></div>
+      <button class="wide" data-act="victory-close">继续建造</button></div>`;
+    this.root.appendChild(el);
+  }
+
   /** Called every animation frame. */
   frame(now: number) {
     const g = this.game();
     while (g.events.length) this.toast(g.events.shift()!);
+    if (g.victory) {
+      // Celebrate once the launch animation (game time) has finished.
+      const launching = [...g.entities.values()].some((e) => e instanceof RocketSilo && e.launchTicks > 0);
+      if (!launching) {
+        g.victory = false;
+        this.showVictory();
+      }
+    }
     if (this.selected && !g.entities.has(this.selected.id)) this.closePanel();
     const t = this.tool;
     this.overlay.showPower =
@@ -509,6 +545,12 @@ export class Hud {
       case 'filter':
         if (e instanceof Splitter) g.setFilter(e, data.item && data.item !== e.filter ? data.item : null);
         break;
+      case 'launch':
+        if (e instanceof RocketSilo) g.launchRocket(e);
+        break;
+      case 'victory-close':
+        document.querySelector('.victory')?.remove();
+        return;
       case 'save':
         this.actions.save();
         this.toast('已保存');
@@ -548,7 +590,8 @@ export class Hud {
     values.craft = job ? 1 - job.ticks / job.total : 0;
     values.mine = g.manual?.progress ?? 0;
     const e = this.selected;
-    if (e instanceof Furnace || e instanceof MiningDrill || e instanceof Assembler || e instanceof Lab) values.ent = e.progress;
+    if (e instanceof Furnace || e instanceof MiningDrill || e instanceof Assembler || e instanceof Lab || e instanceof RocketSilo) values.ent = e.progress;
+    if (e instanceof RocketSilo) values.silo = e.parts / BALANCE.rocketParts;
     if (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator) values.fuel = Math.min(1, e.burner.energy / 4e6);
     if (e?.net) values.power = e.net.satisfaction;
     if (g.research) values.research = (g.researchUnits[g.research] ?? 0) / TECHS[g.research].count;
@@ -569,6 +612,7 @@ export class Hud {
       const cur = GOALS[gi];
       let count = '';
       if (cur.item) count = `${fmt(Math.min(g.produced[cur.item] ?? 0, cur.count!))}/${fmt(cur.count!)}`;
+      else if (cur.launch) count = `${g.launches}/${cur.launch}`;
       else if (cur.tech === '*') count = `${g.researched.size}/${Object.keys(TECHS).length}`;
       else if (cur.tech) count = `${g.researchUnits[cur.tech] ?? 0}/${TECHS[cur.tech].count}`;
       goal = `<div class="goal"><div class="goal-text">🎯 ${gi + 1}/${GOALS.length} ${esc(cur.text)}
@@ -739,6 +783,8 @@ export class Hud {
         <li>🔬 研究：在研究面板选择科技，研究中心放入研究包即可研究，完成后解锁新配方。</li>
         <li>🛤 传送带有左右两条车道；地下传送带先放入口，再在前方 5 格内放出口；分流器把物品轮流分到前/左/右，可设过滤。</li>
         <li>📋 蓝图：框选一片建筑即可复制，拖动摆放、⟳ 旋转、✔ 放置成虚影，建造无人机会用背包物品自动建好。</li>
+        <li>🛢 石油：原油井在出生点北方（紫色圆点），抽油机把原油按“桶”输出到传送带；炼油厂炼成石油气，化工厂做塑料、硫磺、固体燃料（不需要管道）。</li>
+        <li>🚀 终局：研究火箭发射井，送入低密度结构、火箭燃料、火箭控制单元造出 20 个零件，然后点发射！</li>
         <li>游戏自动保存；离开后回来会补算最多 10 分钟的产量。</li>
       </ul>`;
   }
@@ -791,15 +837,24 @@ export class Hud {
           <div class="label">进度 · 制造速度 ${e.speed}</div><div class="bar" data-bar="ent"><i></i></div>`;
       }
       body += `<div class="section">选择配方</div><div class="slots">`;
-      for (const rc of CRAFT_RECIPES) {
-        if (!g.isUnlocked(rc.id)) continue;
+      for (const rc of Object.values(RECIPES)) {
+        if (rc.category !== e.category || !g.isUnlocked(rc.id)) continue;
         const out = Object.keys(rc.out)[0];
         body += `<button class="slot ${e.recipe === rc.id ? 'sel' : ''}" data-act="recipe" data-id="${rc.id}">${icon(out)}<small>${esc(rc.name)}</small></button>`;
       }
       body += '</div>';
+    } else if (e instanceof RocketSilo) {
+      body += `<div class="label">火箭零件 ${e.parts}/${BALANCE.rocketParts}（每个零件需要 ${packsHtml(ROCKET_PART)}）</div>
+        <div class="bar" data-bar="silo"><i></i></div><div class="slots">`;
+      for (const id of Object.keys(ROCKET_PART)) body += slot(ITEMS[id].name, id, e.inputs[id] ?? 0);
+      body += '</div><div class="label">当前零件进度</div><div class="bar" data-bar="ent"><i></i></div>';
+      body += e.launchTicks > 0
+        ? '<div class="launch-msg">🚀 发射中……</div>'
+        : `<button class="launch ${e.ready ? '' : 'off'}" data-act="launch" ${e.ready ? '' : 'disabled'}>🚀 发射火箭${e.ready ? '' : `（还差 ${BALANCE.rocketParts - e.parts} 个零件）`}</button>`;
+      if (g.launches) body += `<div class="dim">已发射 ${g.launches} 枚火箭</div>`;
     } else if (e instanceof Lab) {
       body += '<div class="slots">';
-      for (const p of ['red-science', 'green-science']) body += slot(ITEMS[p].name, p, e.packs[p] ?? 0);
+      for (const p of SCIENCE_PACKS) body += slot(ITEMS[p].name, p, e.packs[p] ?? 0);
       body += '</div>';
       const t = g.research ? TECHS[g.research] : null;
       body += t

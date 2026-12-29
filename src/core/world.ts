@@ -1,5 +1,5 @@
-import { RESOURCE_ITEMS } from './data';
-import { fbm, valueNoise } from './noise';
+import { OIL_CODE, RESOURCE_ITEMS } from './data';
+import { fbm, hash2, valueNoise } from './noise';
 
 export const CHUNK = 32;
 
@@ -25,6 +25,15 @@ const STARTER_PATCHES: StarterPatch[] = [
 ];
 const STARTER_RADIUS = 36;
 const THRESHOLDS = [0, 0.7, 0.71, 0.71, 0.73];
+/** Guaranteed oil wells north of spawn (single tiles, like real oil wells). */
+const STARTER_OIL: [number, number][] = [
+  [-3, -24],
+  [1, -26],
+  [4, -23],
+  [-1, -21],
+  [3, -20],
+];
+const OIL_AMOUNT = 50000;
 
 export const tileKey = (x: number, y: number) => `${x},${y}`;
 
@@ -44,11 +53,16 @@ export class World {
       const r = p.r * (0.7 + 0.6 * valueNoise(x / 3.5, y / 3.5, this.seed + p.code * 31));
       if (d < r) return [p.code, Math.round(600 + 1400 * (1 - d / r))];
     }
+    for (const [ox, oy] of STARTER_OIL) if (x === ox && y === oy) return [OIL_CODE, OIL_AMOUNT];
     const dist = Math.sqrt(x * x + y * y);
     if (dist < STARTER_RADIUS) return [0, 0];
+    // Sparse oil wells inside large low-frequency "oil field" regions.
+    if (fbm(x / 40 + 5000, y / 40, this.seed + 777, 2) > 0.7 && hash2(x, y, this.seed + 99) < 0.05) {
+      return [OIL_CODE, Math.round(OIL_AMOUNT * (0.6 + hash2(x, y, this.seed + 5)))];
+    }
     let best = 0;
     let bestScore = 0;
-    for (let code = 1; code < RESOURCE_ITEMS.length; code++) {
+    for (let code = 1; code < OIL_CODE; code++) {
       const n = fbm(x / 22 + code * 1000, y / 22, this.seed + code * 101);
       const score = n - THRESHOLDS[code];
       if (score > bestScore) {

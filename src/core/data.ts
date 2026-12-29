@@ -18,8 +18,12 @@ export type EntityType =
   | 'assembler-2'
   | 'generator'
   | 'pole'
-  | 'lab';
-export type ItemShape = 'ore' | 'plate' | 'part' | 'building';
+  | 'lab'
+  | 'pumpjack'
+  | 'refinery'
+  | 'chemical-plant'
+  | 'rocket-silo';
+export type ItemShape = 'ore' | 'plate' | 'part' | 'building' | 'fluid';
 
 export interface ItemDef {
   id: string;
@@ -47,6 +51,17 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'circuit', name: '电路板', short: '电', color: '#3fae4a', stack: 200, shape: 'part' },
   { id: 'red-science', name: '自动化研究包', short: '红', color: '#d8433a', stack: 200, shape: 'part' },
   { id: 'green-science', name: '物流研究包', short: '绿', color: '#8fd13f', stack: 200, shape: 'part' },
+  { id: 'crude-oil', name: '原油', short: '油', color: '#4a2f5c', stack: 100, shape: 'fluid' },
+  { id: 'petroleum', name: '石油气', short: '气', color: '#9b6fb8', stack: 100, shape: 'fluid' },
+  { id: 'plastic', name: '塑料', short: '塑', color: '#e8e8e8', stack: 100, shape: 'plate' },
+  { id: 'sulfur', name: '硫磺', short: '硫', color: '#e2d23a', stack: 50, shape: 'ore' },
+  { id: 'solid-fuel', name: '固体燃料', short: '固', color: '#6a6a50', stack: 50, shape: 'part', fuel: 12e6 },
+  { id: 'advanced-circuit', name: '高级电路', short: '高', color: '#c8403a', stack: 200, shape: 'part' },
+  { id: 'engine', name: '发动机', short: '发', color: '#7a8a6a', stack: 50, shape: 'part' },
+  { id: 'blue-science', name: '化工研究包', short: '蓝', color: '#3a7be0', stack: 200, shape: 'part' },
+  { id: 'lds', name: '低密度结构', short: '低', color: '#b09a6a', stack: 10, shape: 'part' },
+  { id: 'rocket-fuel', name: '火箭燃料', short: '燃', color: '#d8702a', stack: 10, shape: 'part', fuel: 100e6 },
+  { id: 'rcu', name: '火箭控制单元', short: '控', color: '#2ab0a0', stack: 10, shape: 'part' },
   { id: 'belt', name: '传送带', short: '带', color: '#e6c13a', stack: 100, shape: 'building', place: 'belt' },
   { id: 'splitter', name: '分流器', short: '分', color: '#d9a82a', stack: 50, shape: 'building', place: 'splitter' },
   { id: 'underground', name: '地下传送带', short: '地', color: '#b8952a', stack: 50, shape: 'building', place: 'underground' },
@@ -62,13 +77,23 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'generator', name: '燃煤发电机', short: '发电', color: '#8a5a3a', stack: 20, shape: 'building', place: 'generator' },
   { id: 'pole', name: '电线杆', short: '杆', color: '#9a7b4f', stack: 50, shape: 'building', place: 'pole' },
   { id: 'lab', name: '研究中心', short: '研', color: '#5a9ad0', stack: 20, shape: 'building', place: 'lab' },
+  { id: 'pumpjack', name: '抽油机', short: '抽', color: '#6a4a7a', stack: 20, shape: 'building', place: 'pumpjack' },
+  { id: 'refinery', name: '炼油厂', short: '炼', color: '#8a6a4a', stack: 10, shape: 'building', place: 'refinery' },
+  { id: 'chemical-plant', name: '化工厂', short: '化', color: '#4a8a6a', stack: 10, shape: 'building', place: 'chemical-plant' },
+  { id: 'rocket-silo', name: '火箭发射井', short: '井', color: '#5a5a6a', stack: 1, shape: 'building', place: 'rocket-silo' },
 ];
 
 export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((d) => [d.id, d]));
 
 /** Resource codes stored in world tiles. Index = code. */
-export const RESOURCE_ITEMS: readonly (string | null)[] = [null, 'iron-ore', 'copper-ore', 'coal', 'stone'];
-export const RESOURCE_COLORS: readonly string[] = ['', '#4f6d84', '#a65a2c', '#141416', '#8c7c60'];
+export const RESOURCE_ITEMS: readonly (string | null)[] = [null, 'iron-ore', 'copper-ore', 'coal', 'stone', 'crude-oil'];
+export const RESOURCE_COLORS: readonly string[] = ['', '#4f6d84', '#a65a2c', '#141416', '#8c7c60', '#3a2a48'];
+export const OIL_CODE = 5;
+
+/** Can a drill of this kind extract the resource with this code? */
+export function canMineCode(mines: 'ore' | 'oil', code: number): boolean {
+  return mines === 'oil' ? code === OIL_CODE : code >= 1 && code < OIL_CODE;
+}
 
 export type PowerKind = 'consumer' | 'producer' | 'pole';
 
@@ -81,6 +106,8 @@ export interface EntityDef {
   power?: PowerKind;
   /** Side length of the square area a mining drill extracts from (centered on the drill). */
   miningArea?: number;
+  /** What a drill extracts. */
+  mines?: 'ore' | 'oil';
 }
 
 export const ENTITIES: Record<EntityType, EntityDef> = {
@@ -91,14 +118,18 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
   'fast-inserter': { type: 'fast-inserter', name: '快速机械臂', size: 1, rotatable: true, power: 'consumer' },
   chest: { type: 'chest', name: '铁箱', size: 1, rotatable: false },
   'steel-chest': { type: 'steel-chest', name: '钢箱', size: 1, rotatable: false },
-  'burner-drill': { type: 'burner-drill', name: '燃料采矿机', size: 2, rotatable: true, miningArea: 2 },
-  'electric-drill': { type: 'electric-drill', name: '电力采矿机', size: 3, rotatable: true, power: 'consumer', miningArea: 5 },
+  'burner-drill': { type: 'burner-drill', name: '燃料采矿机', size: 2, rotatable: true, miningArea: 2, mines: 'ore' },
+  'electric-drill': { type: 'electric-drill', name: '电力采矿机', size: 3, rotatable: true, power: 'consumer', miningArea: 5, mines: 'ore' },
   furnace: { type: 'furnace', name: '石炉', size: 2, rotatable: false },
   assembler: { type: 'assembler', name: '组装机', size: 3, rotatable: false, power: 'consumer' },
   'assembler-2': { type: 'assembler-2', name: '组装机 2', size: 3, rotatable: false, power: 'consumer' },
   generator: { type: 'generator', name: '燃煤发电机', size: 3, rotatable: false, power: 'producer' },
   pole: { type: 'pole', name: '电线杆', size: 1, rotatable: false, power: 'pole' },
   lab: { type: 'lab', name: '研究中心', size: 3, rotatable: false, power: 'consumer' },
+  pumpjack: { type: 'pumpjack', name: '抽油机', size: 3, rotatable: true, power: 'consumer', miningArea: 3, mines: 'oil' },
+  refinery: { type: 'refinery', name: '炼油厂', size: 3, rotatable: false, power: 'consumer' },
+  'chemical-plant': { type: 'chemical-plant', name: '化工厂', size: 3, rotatable: false, power: 'consumer' },
+  'rocket-silo': { type: 'rocket-silo', name: '火箭发射井', size: 5, rotatable: false, power: 'consumer' },
 };
 
 export const BUILD_ORDER: EntityType[] = [
@@ -117,12 +148,16 @@ export const BUILD_ORDER: EntityType[] = [
   'generator',
   'pole',
   'lab',
+  'pumpjack',
+  'refinery',
+  'chemical-plant',
+  'rocket-silo',
 ];
 
 export interface Recipe {
   id: string;
   name: string;
-  category: 'smelt' | 'craft';
+  category: 'smelt' | 'craft' | 'refine' | 'chem';
   /** Seconds at crafting speed 1. */
   time: number;
   in: Record<string, number>;
@@ -157,6 +192,21 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('generator', '燃煤发电机', 'craft', 2, { 'iron-gear': 8, 'iron-plate': 10, furnace: 1 }, { generator: 1 }),
     R('pole', '电线杆', 'craft', 0.5, { 'copper-cable': 2, 'iron-plate': 1 }, { pole: 2 }),
     R('lab', '研究中心', 'craft', 2, { circuit: 10, 'iron-gear': 10, belt: 4 }, { lab: 1 }),
+    // ---- Endgame (oil, chemical science, rocket)
+    R('pumpjack', '抽油机', 'craft', 5, { 'steel-plate': 5, 'iron-gear': 10, circuit: 5, 'iron-plate': 10 }, { pumpjack: 1 }),
+    R('refinery', '炼油厂', 'craft', 8, { 'steel-plate': 15, 'iron-gear': 10, circuit: 10, 'stone-brick': 10, 'iron-plate': 15 }, { refinery: 1 }),
+    R('chemical-plant', '化工厂', 'craft', 5, { 'steel-plate': 5, 'iron-gear': 5, circuit: 5, 'iron-plate': 5 }, { 'chemical-plant': 1 }),
+    R('oil-processing', '原油精炼', 'refine', 5, { 'crude-oil': 4 }, { petroleum: 3 }),
+    R('plastic', '塑料', 'chem', 1, { petroleum: 2, coal: 1 }, { plastic: 2 }),
+    R('sulfur', '硫磺', 'chem', 1, { petroleum: 3 }, { sulfur: 2 }),
+    R('solid-fuel', '固体燃料', 'chem', 2, { petroleum: 2 }, { 'solid-fuel': 1 }),
+    R('advanced-circuit', '高级电路', 'craft', 6, { circuit: 2, plastic: 2, 'copper-cable': 4 }, { 'advanced-circuit': 1 }),
+    R('engine', '发动机', 'craft', 10, { 'steel-plate': 1, 'iron-gear': 1, 'iron-plate': 2 }, { engine: 1 }),
+    R('blue-science', '化工研究包', 'craft', 24, { 'advanced-circuit': 3, engine: 2, sulfur: 1 }, { 'blue-science': 2 }),
+    R('lds', '低密度结构', 'craft', 10, { 'steel-plate': 2, 'copper-plate': 5, plastic: 3 }, { lds: 1 }),
+    R('rocket-fuel', '火箭燃料', 'craft', 15, { 'solid-fuel': 5 }, { 'rocket-fuel': 1 }),
+    R('rcu', '火箭控制单元', 'craft', 15, { 'advanced-circuit': 1, circuit: 2 }, { rcu: 1 }),
+    R('rocket-silo', '火箭发射井', 'craft', 30, { 'steel-plate': 50, 'advanced-circuit': 20, engine: 20, 'stone-brick': 50, 'iron-gear': 50 }, { 'rocket-silo': 1 }),
   ].map((r) => [r.id, r]),
 );
 
@@ -179,7 +229,7 @@ export const HAND_RECIPE_FOR: Record<string, Recipe> = Object.fromEntries(
   CRAFT_RECIPES.map((r) => [Object.keys(r.out)[0], r]),
 );
 
-export const SCIENCE_PACKS: readonly string[] = ['red-science', 'green-science'];
+export const SCIENCE_PACKS: readonly string[] = ['red-science', 'green-science', 'blue-science'];
 
 export interface Tech {
   id: string;
@@ -206,6 +256,12 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
       { id: 'logistic-science', name: '物流研究包', desc: '解锁物流研究包', packs: { 'red-science': 1 }, count: 40, time: 10, prereq: [], unlocks: ['green-science'] },
       { id: 'automation-2', name: '自动化 2', desc: '解锁组装机 2（速度 0.75）', packs: { 'red-science': 1, 'green-science': 1 }, count: 40, time: 15, prereq: ['logistic-science', 'steel-processing'], unlocks: ['assembler-2'] },
       { id: 'mining-productivity', name: '采矿效率', desc: '所有采矿机速度 +25%', packs: { 'red-science': 1, 'green-science': 1 }, count: 60, time: 15, prereq: ['logistic-science', 'electric-mining'], unlocks: [], miningBonus: 0.25 },
+      { id: 'oil-processing', name: '石油处理', desc: '解锁抽油机、炼油厂、化工厂，以及塑料、硫磺、固体燃料（原油在出生点北方）', packs: { 'red-science': 1, 'green-science': 1 }, count: 50, time: 15, prereq: ['logistic-science', 'steel-processing'], unlocks: ['pumpjack', 'refinery', 'chemical-plant', 'oil-processing', 'plastic', 'sulfur', 'solid-fuel'] },
+      { id: 'advanced-electronics', name: '高级电路', desc: '解锁高级电路（电路板 + 塑料 + 铜线）', packs: { 'red-science': 1, 'green-science': 1 }, count: 50, time: 15, prereq: ['oil-processing'], unlocks: ['advanced-circuit'] },
+      { id: 'engine', name: '发动机', desc: '解锁发动机（钢材 + 齿轮 + 铁板）', packs: { 'red-science': 1, 'green-science': 1 }, count: 40, time: 15, prereq: ['steel-processing', 'logistic-science'], unlocks: ['engine'] },
+      { id: 'chemical-science', name: '化工研究包', desc: '解锁化工研究包（高级电路 + 发动机 + 硫磺）', packs: { 'red-science': 1, 'green-science': 1 }, count: 75, time: 15, prereq: ['advanced-electronics', 'engine'], unlocks: ['blue-science'] },
+      { id: 'mining-productivity-2', name: '采矿效率 2', desc: '所有采矿机速度再 +25%', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 80, time: 20, prereq: ['mining-productivity', 'chemical-science'], unlocks: [], miningBonus: 0.25 },
+      { id: 'rocket-silo', name: '火箭发射井', desc: '解锁火箭发射井及火箭零件：低密度结构、火箭燃料、火箭控制单元', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['chemical-science'], unlocks: ['rocket-silo', 'lds', 'rocket-fuel', 'rcu'] },
     ] as Tech[]
   ).map((t) => [t.id, t]),
 );
@@ -243,14 +299,30 @@ export const BALANCE = {
   chestSlots: 16,
   steelChestSlots: 32,
   maxOfflineSeconds: 600,
+  pumpjackPower: 90e3,
+  pumpjackSpeed: 1,
+  refineryPower: 300e3,
+  refinerySpeed: 1,
+  chemPlantPower: 200e3,
+  chemPlantSpeed: 1,
+  siloPower: 250e3,
+  /** Seconds to build one rocket part. */
+  rocketPartTime: 3,
+  rocketParts: 20,
+  /** Ticks the launch animation lasts. */
+  launchTicks: 240,
 };
+
+/** Ingredients for one rocket part, consumed inside the silo. */
+export const ROCKET_PART: Record<string, number> = { lds: 1, 'rocket-fuel': 1, rcu: 1 };
 
 export interface Goal {
   text: string;
-  /** Produce `count` of `item` in total, or finish research `tech` ('*' = all research). */
+  /** Produce `count` of `item` in total, finish research `tech` ('*' = all research), or launch rockets. */
   item?: string;
   count?: number;
   tech?: string;
+  launch?: number;
 }
 
 export const GOALS: Goal[] = [
@@ -269,5 +341,10 @@ export const GOALS: Goal[] = [
   { tech: 'logistic-science', text: '完成研究：物流研究包' },
   { item: 'circuit', count: 500, text: '累计生产 500 块电路板' },
   { item: 'green-science', count: 50, text: '生产 50 个物流研究包' },
-  { tech: '*', text: '完成全部研究（阶段二完成！）' },
+  { tech: 'oil-processing', text: '完成研究：石油处理（原油在出生点北方）' },
+  { item: 'plastic', count: 100, text: '生产 100 块塑料' },
+  { item: 'blue-science', count: 50, text: '生产 50 个化工研究包' },
+  { tech: 'rocket-silo', text: '完成研究：火箭发射井' },
+  { launch: 1, text: '建造火箭并发射！（通关）' },
+  { tech: '*', text: '完成全部研究' },
 ];

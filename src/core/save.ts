@@ -26,6 +26,7 @@ export interface SaveData {
   ghosts?: BpEntity[];
   blueprints?: Blueprint[];
   nextBlueprintId?: number;
+  launches?: number;
   camera?: { x: number; y: number; zoom: number };
 }
 
@@ -48,6 +49,7 @@ export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
     ghosts: g.ghosts,
     blueprints: g.blueprints,
     nextBlueprintId: g.nextBlueprintId,
+    launches: g.launches,
     camera,
   };
 }
@@ -76,6 +78,7 @@ export function deserialize(data: SaveData): Game {
   for (const gh of data.ghosts ?? []) if (ENTITIES[gh.type]) g.placeGhost(gh);
   g.blueprints = (data.blueprints ?? []).filter((b) => b.entities.every((e) => ENTITIES[e.type]));
   g.nextBlueprintId = data.nextBlueprintId ?? g.blueprints.length + 1;
+  g.launches = data.launches ?? 0;
   return g;
 }
 

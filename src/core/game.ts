@@ -1,8 +1,8 @@
-import { BALANCE, DEFAULT_RECIPES, DX, DY, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, RECIPES, TECHS, TPS } from './data';
+import { BALANCE, canMineCode, DEFAULT_RECIPES, DX, DY, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, OIL_CODE, RECIPES, TECHS, TPS } from './data';
 import type { Dir, EntityType, Goal, Tech } from './data';
 import { makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
-import { Assembler, BurnerDrill, createEntity, Entity, Furnace, Generator, Splitter, Underground } from './entities';
+import { Assembler, BurnerDrill, createEntity, Entity, Furnace, Generator, RocketSilo, Splitter, Underground } from './entities';
 import type { Sim, Slot } from './entities';
 import { Inventory } from './inventory';
 import { PowerSystem } from './power';
@@ -98,6 +98,9 @@ export class Game implements Sim {
   blueprints: Blueprint[] = [];
   nextBlueprintId = 1;
   topology = 0;
+  launches = 0;
+  /** Set on the first launch; the UI shows the victory screen and clears it. */
+  victory = false;
 
   constructor(readonly seed: number) {
     this.world = new World(seed);
@@ -169,6 +172,7 @@ export class Game implements Sim {
   }
 
   goalDone(goal: Goal): boolean {
+    if (goal.launch) return this.launches >= goal.launch;
     if (goal.tech === '*') return Object.keys(TECHS).every((t) => this.researched.has(t));
     if (goal.tech) return this.researched.has(goal.tech);
     return (this.produced[goal.item!] ?? 0) >= goal.count!;
@@ -176,6 +180,12 @@ export class Game implements Sim {
 
   /** Progress (0..1) toward a goal. */
   goalProgress(goal: Goal): number {
+    if (goal.launch) {
+      if (this.launches >= goal.launch) return 1;
+      let best = 0;
+      for (const e of this.entities.values()) if (e instanceof RocketSilo) best = Math.max(best, e.parts / BALANCE.rocketParts);
+      return best;
+    }
     if (goal.tech === '*') return this.researched.size / Object.keys(TECHS).length;
     if (goal.tech) return this.researched.has(goal.tech) ? 1 : (this.researchUnits[goal.tech] ?? 0) / TECHS[goal.tech].count;
     return Math.min(1, (this.produced[goal.item!] ?? 0) / goal.count!);
@@ -203,13 +213,16 @@ export class Game implements Sim {
     }
     if (def.miningArea) {
       const off = (def.miningArea - size) / 2;
+      const mines = def.mines ?? 'ore';
       let hasOre = false;
       for (let dy = 0; dy < def.miningArea && !hasOre; dy++) {
         for (let dx = 0; dx < def.miningArea && !hasOre; dx++) {
-          if (this.world.resourceAmount(x - off + dx, y - off + dy) > 0) hasOre = true;
+          const tx = x - off + dx;
+          const ty = y - off + dy;
+          if (this.world.resourceAmount(tx, ty) > 0 && canMineCode(mines, this.world.resourceCode(tx, ty))) hasOre = true;
         }
       }
-      if (!hasOre) return '采矿机必须放在矿上';
+      if (!hasOre) return mines === 'oil' ? '抽油机必须放在原油井上' : '采矿机必须放在矿上';
     }
     return null;
   }
@@ -490,7 +503,20 @@ export class Game implements Sim {
 
   setManualMine(x: number, y: number): boolean {
     if (this.world.resourceAmount(x, y) <= 0 || this.entityAt(x, y)) return false;
+    if (this.world.resourceCode(x, y) === OIL_CODE) {
+      this.events.push('原油无法手动采集，需要抽油机');
+      return false;
+    }
     this.manual = { x, y, progress: 0 };
+    return true;
+  }
+
+  /** Launch a completed rocket. */
+  launchRocket(silo: RocketSilo): boolean {
+    if (!silo.launch()) return false;
+    this.launches++;
+    this.events.push(this.launches === 1 ? '🚀 火箭发射成功！' : `🚀 第 ${this.launches} 枚火箭发射成功！`);
+    if (this.launches === 1) this.victory = true;
     return true;
   }
 

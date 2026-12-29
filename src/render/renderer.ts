@@ -1,7 +1,7 @@
-import { BALANCE, DX, DY, ENTITIES, ITEMS, RECIPES, RESOURCE_COLORS } from '../core/data';
+import { BALANCE, DX, DY, ENTITIES, ITEMS, OIL_CODE, RECIPES, RESOURCE_COLORS } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
 import type { Blueprint } from '../core/blueprint';
-import { Assembler, Belt, BurnerDrill, Entity, Furnace, Generator, Inserter, Lab, MiningDrill, Splitter, Underground } from '../core/entities';
+import { Assembler, Belt, BurnerDrill, Entity, Furnace, Generator, Inserter, Lab, MiningDrill, RocketSilo, Splitter, Underground } from '../core/entities';
 import type { Game } from '../core/game';
 import { hash2 } from '../core/noise';
 
@@ -235,7 +235,22 @@ export class Renderer {
       for (let x = x0; x < x1; x++) {
         const h = hash2(x, y, 7);
         const code = w.resourceCode(x, y);
-        if (code) {
+        if (code === OIL_CODE) {
+          // Oil well: dark stain with a ring so single tiles are easy to spot.
+          ctx.fillStyle = 'rgba(58,42,72,0.9)';
+          ctx.beginPath();
+          ctx.arc(x + 0.5, y + 0.5, 0.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#7a5a98';
+          ctx.lineWidth = 0.08;
+          ctx.beginPath();
+          ctx.arc(x + 0.5, y + 0.5, 0.3, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = '#120a18';
+          ctx.beginPath();
+          ctx.arc(x + 0.5, y + 0.5, 0.18, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (code) {
           ctx.fillStyle = RESOURCE_COLORS[code];
           ctx.fillRect(x, y, 1.02, 1.02);
           if (detail) {
@@ -489,6 +504,9 @@ export class Renderer {
     ctx.beginPath();
     if (!def || def.shape === 'ore') {
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    } else if (def.shape === 'fluid') {
+      // Barrel
+      ctx.ellipse(cx, cy, r * 0.75, r, 0, 0, Math.PI * 2);
     } else if (def.shape === 'plate') {
       ctx.rect(cx - r, cy - r * 0.75, r * 2, r * 1.5);
     } else {
@@ -590,19 +608,83 @@ export class Renderer {
         break;
       }
       case 'assembler':
-      case 'assembler-2': {
+      case 'assembler-2':
+      case 'refinery':
+      case 'chemical-plant': {
         const a = e as Assembler;
         if (e.type === 'assembler-2') this.box(e.x, e.y, s, '#3d6e6a', '#56968f');
+        else if (e.type === 'refinery') this.box(e.x, e.y, s, '#5e4a36', '#8a6c4e');
+        else if (e.type === 'chemical-plant') this.box(e.x, e.y, s, '#355e4a', '#4f8a6a');
         else this.box(e.x, e.y, s, '#4a5f7c', '#6683a8');
+        if (e.type === 'refinery') {
+          // Distillation columns
+          ctx.fillStyle = '#c0a37a';
+          for (const [cx, h] of [[0.55, 1.9], [2.45, 1.5]] as const) ctx.fillRect(e.x + cx - 0.18, e.y + 2.7 - h, 0.36, h);
+        } else if (e.type === 'chemical-plant') {
+          ctx.fillStyle = '#a8d8c0';
+          for (const cx of [0.65, 2.35]) {
+            ctx.beginPath();
+            ctx.arc(e.x + cx, e.y + 0.65, 0.32, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
         ctx.fillStyle = '#2c3a4d';
-        ctx.fillRect(e.x + 0.6, e.y + 0.6, 1.8, 1.8);
+        ctx.fillRect(e.x + 0.85, e.y + 0.85, 1.3, 1.3);
         if (a.recipe) {
           const outId = Object.keys(RECIPES[a.recipe].out)[0];
-          this.drawItem(outId, e.x + 1.5, e.y + 1.4, 0.45);
+          this.drawItem(outId, e.x + 1.5, e.y + 1.5, 0.4);
           ctx.fillStyle = '#4dd2ff';
-          ctx.fillRect(e.x + 0.7, e.y + 2.15, 1.6 * a.progress, 0.12);
+          ctx.fillRect(e.x + 0.7, e.y + 2.4, 1.6 * a.progress, 0.12);
         }
         if (working) this.spinner(e.x + 2.5, e.y + 0.5, tick, '#a9c3e6');
+        break;
+      }
+      case 'pumpjack': {
+        const d = e as MiningDrill;
+        this.box(e.x, e.y, s, '#3e2e4c', '#5a4470');
+        // Rocking beam
+        const a = working ? Math.sin(tick * 0.08) * 0.35 : 0;
+        ctx.save();
+        ctx.translate(e.x + 1.5, e.y + 1.4);
+        ctx.fillStyle = '#2a2030';
+        ctx.fillRect(-0.12, 0, 0.24, 1);
+        ctx.rotate(a);
+        ctx.fillStyle = '#d0b060';
+        ctx.fillRect(-1.1, -0.12, 2.2, 0.24);
+        ctx.fillStyle = '#e0c070';
+        ctx.beginPath();
+        ctx.arc(-1.1, 0, 0.28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        const [ox, oy] = d.outputTile();
+        this.arrow(ox + 0.5 - DX[d.dir] * 0.55, oy + 0.5 - DY[d.dir] * 0.55, d.dir, '#ffd24d');
+        break;
+      }
+      case 'rocket-silo': {
+        const silo = e as RocketSilo;
+        this.box(e.x, e.y, s, '#3c3c46', '#55556a');
+        ctx.fillStyle = '#16161c';
+        ctx.beginPath();
+        ctx.arc(e.x + 2.5, e.y + 2.5, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffd24d';
+        ctx.lineWidth = 0.1;
+        ctx.setLineDash([0.3, 0.2]);
+        ctx.beginPath();
+        ctx.arc(e.x + 2.5, e.y + 2.5, 2.05, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Rocket: grows with parts, flies away during launch.
+        const built = silo.launchTicks > 0 ? 1 : silo.parts / BALANCE.rocketParts;
+        if (built > 0) {
+          const t = silo.launchTicks > 0 ? 1 - silo.launchTicks / BALANCE.launchTicks : 0;
+          const lift = t * t * 40;
+          this.drawRocket(e.x + 2.5, e.y + 3.9 - lift, built, silo.launchTicks > 0, tick);
+        }
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillRect(e.x + 0.4, e.y + 4.45, 4.2, 0.2);
+        ctx.fillStyle = silo.ready ? '#7ce07c' : '#4dd2ff';
+        ctx.fillRect(e.x + 0.4, e.y + 4.45, 4.2 * (silo.parts / BALANCE.rocketParts), 0.2);
         break;
       }
       case 'generator': {
@@ -685,6 +767,41 @@ export class Renderer {
     ctx.lineWidth = 0.08;
     ctx.strokeRect(-0.2, -0.2, 0.4, 0.4);
     ctx.restore();
+  }
+
+  private drawRocket(cx: number, baseY: number, built: number, flying: boolean, tick: number) {
+    const ctx = this.ctx;
+    const h = 3.4 * built;
+    const top = baseY - h;
+    if (flying) {
+      const f = 0.5 + 0.3 * Math.sin(tick * 0.9);
+      ctx.fillStyle = 'rgba(255,160,40,0.9)';
+      ctx.beginPath();
+      ctx.moveTo(cx - 0.35, baseY);
+      ctx.lineTo(cx, baseY + 1.2 + f);
+      ctx.lineTo(cx + 0.35, baseY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,240,180,0.95)';
+      ctx.beginPath();
+      ctx.moveTo(cx - 0.18, baseY);
+      ctx.lineTo(cx, baseY + 0.6 + f * 0.5);
+      ctx.lineTo(cx + 0.18, baseY);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#e8e8ee';
+    ctx.fillRect(cx - 0.35, top + 0.5 * built, 0.7, h - 0.5 * built);
+    ctx.fillStyle = '#d8433a';
+    ctx.beginPath();
+    ctx.moveTo(cx - 0.35, top + 0.5 * built);
+    ctx.lineTo(cx, top);
+    ctx.lineTo(cx + 0.35, top + 0.5 * built);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#9aa0ac';
+    ctx.fillRect(cx - 0.6, baseY - 0.6 * built, 0.25, 0.6 * built);
+    ctx.fillRect(cx + 0.35, baseY - 0.6 * built, 0.25, 0.6 * built);
   }
 
   private box(x: number, y: number, s: number, dark: string, light: string) {

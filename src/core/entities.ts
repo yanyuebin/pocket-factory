@@ -1,5 +1,5 @@
-import { BALANCE, DX, DY, ENTITIES, ITEMS, RECIPES, SCIENCE_PACKS, SMELT_BY_INPUT, TECHS, TPS } from './data';
-import type { Dir, EntityType, Tech } from './data';
+import { BALANCE, canMineCode, DX, DY, ENTITIES, ITEMS, RECIPES, ROCKET_PART, SCIENCE_PACKS, SMELT_BY_INPUT, TECHS, TPS } from './data';
+import type { Dir, EntityType, Recipe, Tech } from './data';
 import { Inventory } from './inventory';
 import type { PowerNet } from './power';
 import type { World } from './world';
@@ -28,7 +28,8 @@ export type Status =
   | 'depleted'
   | 'no-recipe'
   | 'no-research'
-  | 'no-input';
+  | 'no-input'
+  | 'rocket-ready';
 
 export const STATUS_TEXT: Record<Status, string> = {
   working: '工作中',
@@ -41,6 +42,7 @@ export const STATUS_TEXT: Record<Status, string> = {
   'no-recipe': '未选择配方',
   'no-research': '未选择研究',
   'no-input': '缺少原料',
+  'rocket-ready': '火箭已就绪',
 };
 
 export interface Slot {
@@ -635,11 +637,12 @@ export abstract class MiningDrill extends Entity {
   private findTile(sim: Sim): [number, number] | null {
     const n = this.area * this.area;
     const [ox, oy] = this.areaOrigin();
+    const mines = ENTITIES[this.type].mines ?? 'ore';
     for (let k = 0; k < n; k++) {
       const i = (this.cursor + k) % n;
       const tx = ox + (i % this.area);
       const ty = oy + Math.floor(i / this.area);
-      if (sim.world.resourceAmount(tx, ty) > 0) {
+      if (sim.world.resourceAmount(tx, ty) > 0 && canMineCode(mines, sim.world.resourceCode(tx, ty))) {
         this.cursor = i;
         return [tx, ty];
       }
@@ -739,6 +742,18 @@ export class ElectricDrill extends MiningDrill {
   }
   protected energy() {
     return this.drawPower(BALANCE.electricDrillPower);
+  }
+}
+
+/** Extracts crude oil (as items) from oil wells under its 3x3 footprint. */
+export class Pumpjack extends MiningDrill {
+  readonly type = 'pumpjack';
+
+  get speed() {
+    return BALANCE.pumpjackSpeed;
+  }
+  protected energy() {
+    return this.drawPower(BALANCE.pumpjackPower);
   }
 }
 
@@ -853,17 +868,41 @@ export class Assembler extends Entity {
   progress = 0;
   active = false;
 
+  /** Recipe category this machine can run. */
+  get category(): Recipe['category'] {
+    if (this.type === 'refinery') return 'refine';
+    if (this.type === 'chemical-plant') return 'chem';
+    return 'craft';
+  }
   get speed(): number {
-    return this.type === 'assembler-2' ? BALANCE.assembler2Speed : BALANCE.assemblerSpeed;
+    switch (this.type) {
+      case 'assembler-2':
+        return BALANCE.assembler2Speed;
+      case 'refinery':
+        return BALANCE.refinerySpeed;
+      case 'chemical-plant':
+        return BALANCE.chemPlantSpeed;
+      default:
+        return BALANCE.assemblerSpeed;
+    }
   }
   get power(): number {
-    return this.type === 'assembler-2' ? BALANCE.assembler2Power : BALANCE.assemblerPower;
+    switch (this.type) {
+      case 'assembler-2':
+        return BALANCE.assembler2Power;
+      case 'refinery':
+        return BALANCE.refineryPower;
+      case 'chemical-plant':
+        return BALANCE.chemPlantPower;
+      default:
+        return BALANCE.assemblerPower;
+    }
   }
 
   /** Change recipe. Returns the items that were inside (to be refunded). */
   setRecipe(recipe: string | null): Record<string, number> {
     const refund = this.contents();
-    this.recipe = recipe && RECIPES[recipe]?.category === 'craft' ? recipe : null;
+    this.recipe = recipe && RECIPES[recipe]?.category === this.category ? recipe : null;
     this.inputs = {};
     this.output = { item: null, count: 0 };
     this.progress = 0;
@@ -953,6 +992,97 @@ export class Assembler extends Entity {
 
 export class Assembler2 extends Assembler {
   override readonly type: EntityType = 'assembler-2';
+}
+
+export class Refinery extends Assembler {
+  override readonly type: EntityType = 'refinery';
+}
+
+export class ChemicalPlant extends Assembler {
+  override readonly type: EntityType = 'chemical-plant';
+}
+
+// ---------------------------------------------------------------- Rocket silo
+
+/** Builds rocket parts from LDS + rocket fuel + RCU; launches once all parts are done. */
+export class RocketSilo extends Entity {
+  readonly type = 'rocket-silo';
+  inputs: Record<string, number> = {};
+  parts = 0;
+  progress = 0;
+  active = false;
+  /** Remaining ticks of the launch animation. */
+  launchTicks = 0;
+
+  get ready(): boolean {
+    return this.parts >= BALANCE.rocketParts;
+  }
+
+  override canAccept(item: string) {
+    return !!ROCKET_PART[item] && (this.inputs[item] ?? 0) < ROCKET_PART[item] * 4;
+  }
+
+  override insert(item: string) {
+    if (!this.canAccept(item)) return false;
+    this.inputs[item] = (this.inputs[item] ?? 0) + 1;
+    return true;
+  }
+
+  /** Start a launch. Returns false unless the rocket is complete. */
+  launch(): boolean {
+    if (!this.ready || this.launchTicks > 0) return false;
+    this.parts = 0;
+    this.launchTicks = BALANCE.launchTicks;
+    return true;
+  }
+
+  override update(sim: Sim) {
+    if (this.launchTicks > 0) {
+      this.launchTicks--;
+      this.status = 'working';
+      return;
+    }
+    if (this.ready) {
+      this.status = 'rocket-ready';
+      return;
+    }
+    if (!this.active) {
+      if (!Object.entries(ROCKET_PART).every(([id, n]) => (this.inputs[id] ?? 0) >= n)) {
+        this.status = 'no-input';
+        return;
+      }
+      for (const [id, n] of Object.entries(ROCKET_PART)) this.inputs[id] -= n;
+      this.active = true;
+      this.progress = 0;
+    }
+    const s = this.drawPower(BALANCE.siloPower);
+    if (s <= 0) return;
+    this.status = 'working';
+    this.progress += s / (TPS * BALANCE.rocketPartTime);
+    if (this.progress >= 1) {
+      this.parts++;
+      this.active = false;
+      this.progress = 0;
+      sim.recordProduced('rocket-part');
+    }
+  }
+
+  override contents() {
+    const bag: Record<string, number> = {};
+    for (const [id, n] of Object.entries(this.inputs)) addTo(bag, id, n);
+    if (this.active) for (const [id, n] of Object.entries(ROCKET_PART)) addTo(bag, id, n);
+    return bag;
+  }
+  override serialize() {
+    return { ...super.serialize(), inputs: this.inputs, parts: this.parts, progress: this.progress, active: this.active, launchTicks: this.launchTicks };
+  }
+  override load(d: Record<string, any>) {
+    this.inputs = d.inputs ?? {};
+    this.parts = d.parts ?? 0;
+    this.progress = d.progress ?? 0;
+    this.active = d.active ?? false;
+    this.launchTicks = d.launchTicks ?? 0;
+  }
 }
 
 // ---------------------------------------------------------------- Power
@@ -1085,6 +1215,10 @@ const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Di
   generator: Generator,
   pole: Pole,
   lab: Lab,
+  pumpjack: Pumpjack,
+  refinery: Refinery,
+  'chemical-plant': ChemicalPlant,
+  'rocket-silo': RocketSilo,
 };
 
 export function createEntity(type: EntityType, id: number, x: number, y: number, dir: Dir): Entity {
