@@ -2,6 +2,7 @@ import './ui/style.css';
 import { BALANCE, TPS } from './core/data';
 import { Game } from './core/game';
 import { deserialize, loadFromStorage, SAVE_KEY, saveToStorage } from './core/save';
+import type { SaveData } from './core/save';
 import { Input } from './input/input';
 import { BigMap } from './render/bigmap';
 import { Minimap } from './render/minimap';
@@ -12,25 +13,27 @@ const canvas = document.querySelector<HTMLCanvasElement>('#game')!;
 const hudRoot = document.querySelector<HTMLElement>('#hud')!;
 
 let game: Game = Game.create();
-const saved = loadFromStorage(localStorage);
+let saved: SaveData | null = null;
 let restoredCamera: { x: number; y: number; zoom: number } | undefined;
 let offlineTicks = 0;
 let loadFailed = false;
-if (saved) {
-  try {
+try {
+  saved = loadFromStorage(localStorage);
+  if (saved) {
     game = deserialize(saved);
     restoredCamera = saved.camera;
     const away = (Date.now() - saved.savedAt) / 1000;
     offlineTicks = Math.floor(Math.min(Math.max(away, 0), BALANCE.maxOfflineSeconds) * TPS);
-  } catch (err) {
-    // Keep the unreadable save so the next autosave can't destroy the player's progress.
-    console.error('Failed to load save, starting fresh', err);
-    loadFailed = true;
-    try {
-      localStorage.setItem(`${SAVE_KEY}.backup-${Date.now()}`, localStorage.getItem(SAVE_KEY) ?? '');
-    } catch {
-      // Out of quota: nothing more we can do.
-    }
+  }
+} catch (err) {
+  // Keep the unreadable save so the next autosave can't destroy the player's progress.
+  console.error('Failed to load save, starting fresh', err);
+  saved = null;
+  loadFailed = true;
+  try {
+    localStorage.setItem(`${SAVE_KEY}.backup-${Date.now()}`, localStorage.getItem(SAVE_KEY) ?? '');
+  } catch {
+    // Out of quota: nothing more we can do.
   }
 }
 

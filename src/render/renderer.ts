@@ -117,10 +117,11 @@ export class Renderer {
       if (e.x + e.size >= x0 && e.x <= x1 && e.y + e.size >= y0 && e.y <= y1) visible.push(e);
     }
     if (overlay.showPower) this.drawCoverage(visible, overlay);
-    for (const e of visible) if (e instanceof Belt) this.drawBelt(e, g.tick);
+    const belts = visible.filter((e): e is Belt => e instanceof Belt);
+    this.drawBelts(belts, g.tick);
     for (const e of visible) if (e instanceof Splitter) this.drawSplitter(e, g.tick);
     for (const e of visible) if (e instanceof Underground) this.drawUnderground(e, g, g.tick);
-    for (const e of visible) if (e instanceof Belt) this.drawBeltItems(e);
+    this.drawBeltItems(belts);
     for (const e of visible) if (!(e instanceof Belt) && !(e instanceof Inserter) && !(e instanceof Splitter) && !(e instanceof Underground) && !isPole(e)) this.drawMachine(e, g.tick);
     for (const e of visible) if (e instanceof Inserter) this.drawInserter(e);
     for (const e of visible) if (isPole(e)) this.drawPole(e);
@@ -511,17 +512,6 @@ export class Renderer {
     return [px + ty * off, py - tx * off];
   }
 
-  private drawBelt(b: Belt, tick: number) {
-    const ctx = this.ctx;
-    ctx.fillStyle = '#3a3a3e';
-    ctx.fillRect(b.x + 0.05, b.y + 0.05, 0.9, 0.9);
-    if (b.curve !== null) {
-      this.drawCurve(b, tick);
-      return;
-    }
-    this.drawBeltBody(b.x, b.y, b.dir, tick, b.tier);
-  }
-
   private drawBeltBody(x: number, y: number, dir: number, tick: number, tier = 'belt') {
     const ctx = this.ctx;
     const t = BELT_TIERS[tier];
@@ -580,10 +570,81 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
-  private drawBeltItems(b: Belt) {
-    for (const it of b.items) {
-      const [px, py] = this.beltPoint(b.x, b.y, b.dir, b.curve, it.pos, it.lane);
-      this.drawItem(it.item, px, py, 0.15);
+  /**
+   * Draw all belts in a few batched paths: one for the dark bases, one rails + one chevron path per
+   * tier for straight belts (curves are drawn individually). Avoids per-belt save/rotate/restore.
+   */
+  private drawBelts(belts: Belt[], tick: number) {
+    const ctx = this.ctx;
+    const base = new Path2D();
+    const rails = new Map<string, Path2D>();
+    const chevrons = new Map<string, Path2D>();
+    const curves: Belt[] = [];
+    for (const b of belts) {
+      base.rect(b.x + 0.05, b.y + 0.05, 0.9, 0.9);
+      if (b.curve !== null) {
+        curves.push(b);
+        continue;
+      }
+      const t = BELT_TIERS[b.tier];
+      let rp = rails.get(b.tier);
+      if (!rp) rails.set(b.tier, (rp = new Path2D()));
+      let cp = chevrons.get(b.tier);
+      if (!cp) chevrons.set(b.tier, (cp = new Path2D()));
+      const cx = b.x + 0.5;
+      const cy = b.y + 0.5;
+      // Local frame: belt moves toward -y; rotate by dir × 90°.
+      const d = b.dir;
+      const w = (lx: number, ly: number): [number, number] =>
+        d === 0 ? [cx + lx, cy + ly] : d === 1 ? [cx - ly, cy + lx] : d === 2 ? [cx - lx, cy - ly] : [cx + ly, cy - lx];
+      for (const rx of [-0.45, 0.37]) {
+        const [ax, ay] = w(rx, -0.5);
+        const [bx, by] = w(rx + 0.08, 0.5);
+        rp.rect(Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay));
+      }
+      const offset = ((tick * t.speed) / 60) % 0.5;
+      for (let k = -1; k < 2; k++) {
+        const ly = 0.25 - k * 0.5 - offset;
+        if (ly < -0.45 || ly > 0.45) continue;
+        cp.moveTo(...w(-0.22, ly + 0.12));
+        cp.lineTo(...w(0, ly - 0.05));
+        cp.lineTo(...w(0.22, ly + 0.12));
+      }
+    }
+    ctx.fillStyle = '#3a3a3e';
+    ctx.fill(base);
+    for (const [tier, p] of rails) {
+      ctx.fillStyle = BELT_TIERS[tier].color;
+      ctx.fill(p);
+    }
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 0.06;
+    for (const [tier, p] of chevrons) {
+      ctx.strokeStyle = BELT_TIERS[tier].color;
+      ctx.stroke(p);
+    }
+    ctx.globalAlpha = 1;
+    for (const b of curves) this.drawCurve(b, tick);
+  }
+
+  /** Items on belts, batched into one path per item type. */
+  private drawBeltItems(belts: Belt[]) {
+    const byItem = new Map<string, Path2D>();
+    for (const b of belts) {
+      for (const it of b.items) {
+        const [px, py] = this.beltPoint(b.x, b.y, b.dir, b.curve, it.pos, it.lane);
+        let p = byItem.get(it.item);
+        if (!p) byItem.set(it.item, (p = new Path2D()));
+        this.itemShape(p, it.item, px, py, 0.15);
+      }
+    }
+    const ctx = this.ctx;
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.lineWidth = 0.03;
+    for (const [id, p] of byItem) {
+      ctx.fillStyle = ITEMS[id]?.color ?? '#f0f';
+      ctx.fill(p);
+      ctx.stroke(p);
     }
   }
 
@@ -718,27 +779,34 @@ export class Renderer {
     ctx.setLineDash([]);
   }
 
+  /** Add an item's icon outline (shape depends on the item kind) to a path. */
+  private itemShape(p: Path2D | CanvasRenderingContext2D, id: string, cx: number, cy: number, r: number) {
+    const def = ITEMS[id];
+    if (!def || def.shape === 'ore') {
+      p.moveTo(cx + r, cy);
+      p.arc(cx, cy, r, 0, Math.PI * 2);
+    } else if (def.shape === 'fluid') {
+      // Barrel
+      p.moveTo(cx + r * 0.75, cy);
+      p.ellipse(cx, cy, r * 0.75, r, 0, 0, Math.PI * 2);
+    } else if (def.shape === 'plate') {
+      p.rect(cx - r, cy - r * 0.75, r * 2, r * 1.5);
+    } else {
+      p.moveTo(cx, cy - r);
+      p.lineTo(cx + r, cy);
+      p.lineTo(cx, cy + r);
+      p.lineTo(cx - r, cy);
+      p.closePath();
+    }
+  }
+
   drawItem(id: string, cx: number, cy: number, r: number) {
     const ctx = this.ctx;
-    const def = ITEMS[id];
-    ctx.fillStyle = def?.color ?? '#f0f';
+    ctx.fillStyle = ITEMS[id]?.color ?? '#f0f';
     ctx.strokeStyle = 'rgba(0,0,0,0.6)';
     ctx.lineWidth = 0.03;
     ctx.beginPath();
-    if (!def || def.shape === 'ore') {
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    } else if (def.shape === 'fluid') {
-      // Barrel
-      ctx.ellipse(cx, cy, r * 0.75, r, 0, 0, Math.PI * 2);
-    } else if (def.shape === 'plate') {
-      ctx.rect(cx - r, cy - r * 0.75, r * 2, r * 1.5);
-    } else {
-      ctx.moveTo(cx, cy - r);
-      ctx.lineTo(cx + r, cy);
-      ctx.lineTo(cx, cy + r);
-      ctx.lineTo(cx - r, cy);
-      ctx.closePath();
-    }
+    this.itemShape(ctx, id, cx, cy, r);
     ctx.fill();
     ctx.stroke();
   }

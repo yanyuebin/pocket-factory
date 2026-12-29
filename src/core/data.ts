@@ -654,8 +654,9 @@ export const START_CHART_RADIUS = 3;
 
 export interface Goal {
   text: string;
-  /** Produce `count` of `item` in total, finish research `tech` ('*' = all research), or launch rockets. */
+  /** Produce `count` of `item` (or of any of `anyOf`, summed) in total, finish research `tech` ('*' = all research), or launch rockets. */
   item?: string;
+  anyOf?: string[];
   count?: number;
   tech?: string;
   launch?: number;
@@ -669,7 +670,7 @@ export const GOALS: Goal[] = [
   { item: 'copper-plate', count: 30, text: '冶炼 30 块铜板' },
   { item: 'iron-gear', count: 20, text: '制造 20 个齿轮' },
   { item: 'circuit', count: 20, text: '制造 20 块电路板' },
-  { item: 'generator', count: 1, text: '制造燃煤发电机，用电线杆连上组装机' },
+  { anyOf: ['generator', 'steam-engine'], count: 1, text: '造发电机或蒸汽机，用电线杆给组装机供电' },
   { item: 'red-science', count: 10, text: '生产 10 个自动化研究包' },
   { tech: 'electric-mining', text: '在研究中心完成研究：电力采矿' },
   { tech: 'logistics', text: '完成研究：物流学（地下传送带、分流器）' },

@@ -215,6 +215,7 @@ button:active {
 
 #toasts {
   position: absolute;
+  z-index: 30;
   top: 28%;
   left: 50%;
   transform: translateX(-50%);

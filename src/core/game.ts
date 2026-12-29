@@ -428,7 +428,12 @@ export class Game implements Sim {
     if (goal.launch) return this.launches >= goal.launch;
     if (goal.tech === '*') return FINITE_TECHS.every((t) => this.researched.has(t));
     if (goal.tech) return this.researched.has(goal.tech);
-    return (this.produced[goal.item!] ?? 0) >= goal.count!;
+    return this.goalProduced(goal) >= goal.count!;
+  }
+
+  /** Total produced of a goal's item (or any of its alternatives). */
+  goalProduced(goal: Goal): number {
+    return (goal.anyOf ?? [goal.item!]).reduce((s, id) => s + (this.produced[id] ?? 0), 0);
   }
 
   /** Progress (0..1) toward a goal. */
@@ -441,7 +446,7 @@ export class Game implements Sim {
     }
     if (goal.tech === '*') return this.researched.size / FINITE_TECHS.length;
     if (goal.tech) return this.researched.has(goal.tech) ? 1 : (this.researchUnits[goal.tech] ?? 0) / TECHS[goal.tech].count;
-    return Math.min(1, (this.produced[goal.item!] ?? 0) / goal.count!);
+    return Math.min(1, this.goalProduced(goal) / goal.count!);
   }
 
   goalIndex(): number {
@@ -612,7 +617,7 @@ export class Game implements Sim {
     let removed = 0;
     let failed = 0;
     for (const e of targets) {
-      if (this.remove(e)) removed++;
+      if (this.remove(e, true)) removed++;
       else failed++;
     }
     return { removed, failed, cleared };
@@ -689,11 +694,12 @@ export class Game implements Sim {
   /**
    * Remove an entity, returning it and its contents to the player.
    * Refuses (returns false) when the backpack can't hold everything, so nothing is ever destroyed.
+   * `quiet` skips the per-entity message (bulk tools report a summary instead).
    */
-  remove(e: Entity): boolean {
+  remove(e: Entity, quiet = false): boolean {
     const refund = this.removalRefund(e);
     if (!this.player.canAddAll(refund)) {
-      this.events.push(`背包空间不足，无法拆除${ENTITIES[e.type].name}`);
+      if (!quiet) this.events.push(`背包空间不足，无法拆除${ENTITIES[e.type].name}`);
       return false;
     }
     this.recording?.push({ kind: 'remove', data: JSON.parse(JSON.stringify(e.serialize())), refund });
@@ -884,9 +890,17 @@ export class Game implements Sim {
     for (const gh of this.ghosts) {
       need[gh.type] = (need[gh.type] ?? 0) + 1;
       for (const m of gh.modules ?? []) need[m] = (need[m] ?? 0) + 1;
+      if (this.ghostOnCliff(gh)) need['cliff-explosives'] = (need['cliff-explosives'] ?? 0) + 1;
     }
     for (const [id, t] of this.upgrades) need[t] = (need[t] ?? 0) + this.upgradeCost(id);
     return need;
+  }
+
+  /** Does a planned building overlap a cliff (so the drone needs an explosive first)? */
+  private ghostOnCliff(gh: BpEntity): boolean {
+    const size = ENTITIES[gh.type].size;
+    for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) if (this.world.obstacle(gh.x + dx, gh.y + dy) === Terrain.Cliff) return true;
+    return false;
   }
 
   /** Construction drone: build one ghost, or else perform one upgrade, that we have the items for. */

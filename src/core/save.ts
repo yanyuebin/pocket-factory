@@ -143,12 +143,12 @@ export function saveToStorage(storage: Storage, g: Game, camera?: SaveData['came
   storage.setItem(SAVE_KEY, JSON.stringify(serialize(g, camera)));
 }
 
+/**
+ * Read the stored save. Returns null when there is none; throws when one exists but is unreadable,
+ * so the caller can back it up instead of overwriting it with a new game.
+ */
 export function loadFromStorage(storage: Storage): SaveData | null {
   const raw = storage.getItem(SAVE_KEY);
   if (!raw) return null;
-  try {
-    return JSON.parse(raw) as SaveData;
-  } catch {
-    return null;
-  }
+  return JSON.parse(raw) as SaveData;
 }

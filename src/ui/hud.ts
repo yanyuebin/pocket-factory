@@ -92,13 +92,8 @@ function sparkline(values: number[], color: string): string {
 
 /** 1x1 buildings that can be laid continuously by dragging. */
 const DRAG_TYPES = new Set<EntityType>([...BELT_TYPES, ...INSERTER_TYPES]);
-/** Items offered as splitter filters. */
-const FILTER_ITEMS = [
-  'coal', 'stone', 'iron-ore', 'copper-ore', 'iron-plate', 'copper-plate', 'steel-plate', 'iron-gear', 'copper-cable', 'circuit',
-  'crude-oil', 'petroleum', 'plastic', 'sulfur', 'solid-fuel', 'advanced-circuit', 'engine',
-  'red-science', 'green-science', 'blue-science', 'lds', 'rocket-fuel', 'rcu',
-  'sulfuric-acid', 'processing-unit', 'purple-science', 'yellow-science', 'white-science', 'satellite', ...MODULE_ITEMS,
-];
+/** Items offered as splitter / filter-inserter filters: every item (raw materials first, buildings last). */
+const FILTER_ITEMS = Object.keys(ITEMS);
 
 /** "+20%" style percentage. */
 function pct(f: number): string {
@@ -416,7 +411,7 @@ export class Hud {
           this.toast(
             res.failed
               ? `已拆除 ${res.removed} 个，${res.failed} 个因背包已满未拆除`
-              : `已拆除 ${res.removed} 个建筑${res.cleared ? `，清除 ${res.cleared} 棵树/石头` : ''}（可点 ↶ 撤销拆除）`,
+              : `已拆除 ${res.removed} 个建筑${res.cleared ? `，清除 ${res.cleared} 处树/石头/悬崖` : ''}（可点 ↶ 撤销拆除）`,
           );
         } else if (r.mode === 'upgrade') {
           g.undoBegin();
@@ -427,6 +422,13 @@ export class Hud {
         }
       }
       g.undoEnd();
+    },
+    onDragCancel: () => {
+      // A second finger joined to pan/zoom: drop the half-drawn box; belts already laid stay (one undo step).
+      this.dragLast = null;
+      this.overlay.ghost = null;
+      this.overlay.selectRect = null;
+      this.game().undoEnd();
     },
     onPress: (wx, wy) => this.updateGhost(Math.floor(wx), Math.floor(wy)),
     onRelease: () => (this.overlay.ghost = null),
@@ -883,6 +885,12 @@ export class Hud {
     if (force) this.sigs.clear();
     const g = this.game();
     this.set(this.top, this.renderTop(g));
+    // Keep the status chips (and minimap) just below the goal box, however many lines it wraps to.
+    const below = `${this.top.offsetTop + this.top.offsetHeight + 4}px`;
+    if (this.status.style.top !== below) {
+      this.status.style.top = below;
+      this.minimapCanvas.style.top = below;
+    }
     this.set(this.status, this.renderStatus(g));
     this.set(this.toolbar, this.renderToolbar(g));
     const body = this.panel === 'none' ? '' : this.renderPanel(g);
@@ -924,7 +932,7 @@ export class Hud {
     } else {
       const cur = GOALS[gi];
       let count = '';
-      if (cur.item) count = `${fmt(Math.min(g.produced[cur.item] ?? 0, cur.count!))}/${fmt(cur.count!)}`;
+      if (cur.item || cur.anyOf) count = `${fmt(Math.min(g.goalProduced(cur), cur.count!))}/${fmt(cur.count!)}`;
       else if (cur.launch) count = `${g.launches}/${cur.launch}`;
       else if (cur.tech === '*') count = `${g.researched.size}/${Object.values(TECHS).filter((t) => !t.infinite).length}`;
       else if (cur.tech) count = `${g.researchUnits[cur.tech] ?? 0}/${TECHS[cur.tech].count}`;

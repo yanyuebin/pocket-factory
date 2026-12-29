@@ -7,6 +7,8 @@ export interface InputHandlers {
   onDragStart(wx: number, wy: number): boolean;
   onDragMove(wx: number, wy: number): void;
   onDragEnd(): void;
+  /** A second finger landed mid-drag: abandon it (e.g. don't apply a half-drawn selection box). */
+  onDragCancel?(): void;
   /** Pointer pressed (used for build previews). */
   onPress?(wx: number, wy: number): void;
   onRelease?(): void;
@@ -24,7 +26,6 @@ interface Ptr {
 }
 
 const TAP_SLOP = 10;
-const TAP_MS = 400;
 const LONG_PRESS_MS = 550;
 
 /** Unified pointer handling for touch (iPhone) and mouse (desktop debugging). */
@@ -67,7 +68,7 @@ export class Input {
       this.armLongPress(e.pointerId);
     } else if (this.ptrs.size === 2) {
       this.clearLongPress();
-      if (this.mode === 'drag') this.h.onDragEnd();
+      if (this.mode === 'drag') (this.h.onDragCancel ?? this.h.onDragEnd)();
       this.h.onRelease?.();
       this.mode = 'pinch';
       this.startPinch();
@@ -153,7 +154,8 @@ export class Input {
     if (!p) return;
     this.ptrs.delete(e.pointerId);
     this.clearLongPress();
-    if (this.mode === 'pending' && performance.now() - p.t < TAP_MS) {
+    // Any release before the long-press fired (and without moving) is a tap, however slow.
+    if (this.mode === 'pending') {
       this.h.onRelease?.();
       this.h.onTap(...this.cam.toWorld(p.sx, p.sy));
     } else if (this.mode === 'drag') {
