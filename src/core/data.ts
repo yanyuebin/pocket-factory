@@ -28,6 +28,11 @@ export type EntityType =
   | 'assembler-3'
   | 'generator'
   | 'pole'
+  | 'medium-pole'
+  | 'big-pole'
+  | 'substation'
+  | 'solar-panel'
+  | 'accumulator'
   | 'lab'
   | 'pumpjack'
   | 'refinery'
@@ -111,6 +116,11 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'assembler-3', name: '组装机 3', short: '组3', color: '#7a8a3a', stack: 50, shape: 'building', place: 'assembler-3' },
   { id: 'generator', name: '燃煤发电机', short: '发电', color: '#8a5a3a', stack: 20, shape: 'building', place: 'generator' },
   { id: 'pole', name: '电线杆', short: '杆', color: '#9a7b4f', stack: 50, shape: 'building', place: 'pole' },
+  { id: 'medium-pole', name: '中型电线杆', short: '中杆', color: '#8a8f98', stack: 50, shape: 'building', place: 'medium-pole' },
+  { id: 'big-pole', name: '大型电线杆', short: '大杆', color: '#6a7080', stack: 50, shape: 'building', place: 'big-pole' },
+  { id: 'substation', name: '广域配电站', short: '配电', color: '#5a6a5a', stack: 50, shape: 'building', place: 'substation' },
+  { id: 'solar-panel', name: '太阳能板', short: '光', color: '#2a4a8a', stack: 50, shape: 'building', place: 'solar-panel' },
+  { id: 'accumulator', name: '蓄电池', short: '蓄', color: '#8a6a2a', stack: 50, shape: 'building', place: 'accumulator' },
   { id: 'lab', name: '研究中心', short: '研', color: '#5a9ad0', stack: 20, shape: 'building', place: 'lab' },
   { id: 'pumpjack', name: '抽油机', short: '抽', color: '#6a4a7a', stack: 20, shape: 'building', place: 'pumpjack' },
   { id: 'refinery', name: '炼油厂', short: '炼', color: '#8a6a4a', stack: 10, shape: 'building', place: 'refinery' },
@@ -130,7 +140,7 @@ export function canMineCode(mines: 'ore' | 'oil', code: number): boolean {
   return mines === 'oil' ? code === OIL_CODE : code >= 1 && code < OIL_CODE;
 }
 
-export type PowerKind = 'consumer' | 'producer' | 'pole';
+export type PowerKind = 'consumer' | 'producer' | 'pole' | 'storage';
 
 export interface EntityDef {
   type: EntityType;
@@ -170,6 +180,11 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
   'assembler-3': { type: 'assembler-3', name: '组装机 3', size: 3, rotatable: false, power: 'consumer' },
   generator: { type: 'generator', name: '燃煤发电机', size: 3, rotatable: false, power: 'producer' },
   pole: { type: 'pole', name: '电线杆', size: 1, rotatable: false, power: 'pole' },
+  'medium-pole': { type: 'medium-pole', name: '中型电线杆', size: 1, rotatable: false, power: 'pole' },
+  'big-pole': { type: 'big-pole', name: '大型电线杆', size: 2, rotatable: false, power: 'pole' },
+  substation: { type: 'substation', name: '广域配电站', size: 2, rotatable: false, power: 'pole' },
+  'solar-panel': { type: 'solar-panel', name: '太阳能板', size: 3, rotatable: false, power: 'producer' },
+  accumulator: { type: 'accumulator', name: '蓄电池', size: 2, rotatable: false, power: 'storage' },
   lab: { type: 'lab', name: '研究中心', size: 3, rotatable: false, power: 'consumer' },
   pumpjack: { type: 'pumpjack', name: '抽油机', size: 3, rotatable: true, power: 'consumer', miningArea: 3, mines: 'oil' },
   refinery: { type: 'refinery', name: '炼油厂', size: 3, rotatable: false, power: 'consumer' },
@@ -201,7 +216,12 @@ export const BUILD_ORDER: EntityType[] = [
   'assembler-2',
   'assembler-3',
   'generator',
+  'solar-panel',
+  'accumulator',
   'pole',
+  'medium-pole',
+  'big-pole',
+  'substation',
   'lab',
   'pumpjack',
   'refinery',
@@ -247,6 +267,11 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('steel-furnace', '钢炉', 'craft', 3, { 'steel-plate': 6, 'stone-brick': 10 }, { 'steel-furnace': 1 }),
     R('electric-furnace', '电炉', 'craft', 5, { 'steel-plate': 10, 'advanced-circuit': 5, 'stone-brick': 10 }, { 'electric-furnace': 1 }),
     R('assembler-3', '组装机 3', 'craft', 0.5, { 'assembler-2': 2, 'advanced-circuit': 10 }, { 'assembler-3': 1 }),
+    R('solar-panel', '太阳能板', 'craft', 10, { 'steel-plate': 5, circuit: 15, 'copper-plate': 5 }, { 'solar-panel': 1 }),
+    R('accumulator', '蓄电池', 'craft', 10, { 'iron-plate': 2, 'copper-cable': 10, sulfur: 5 }, { accumulator: 1 }),
+    R('medium-pole', '中型电线杆', 'craft', 0.5, { 'steel-plate': 2, 'copper-plate': 2, 'iron-plate': 2 }, { 'medium-pole': 1 }),
+    R('big-pole', '大型电线杆', 'craft', 0.5, { 'steel-plate': 5, 'copper-plate': 5, 'iron-plate': 8 }, { 'big-pole': 1 }),
+    R('substation', '广域配电站', 'craft', 0.5, { 'steel-plate': 10, 'advanced-circuit': 5, 'copper-plate': 5 }, { substation: 1 }),
     R('chest', '铁箱', 'craft', 0.5, { 'iron-plate': 8 }, { chest: 1 }),
     R('steel-chest', '钢箱', 'craft', 0.5, { 'steel-plate': 8 }, { 'steel-chest': 1 }),
     R('furnace', '石炉', 'craft', 0.5, { stone: 5 }, { furnace: 1 }),
@@ -333,6 +358,10 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
       { id: 'logistics-3', name: '物流学 3', desc: '解锁极速传送带（3 倍速）和极速地下传送带（最远 9 格）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['logistics-2', 'chemical-science'], unlocks: ['express-belt', 'express-underground'] },
       { id: 'advanced-material-processing-2', name: '高级材料处理 2', desc: '解锁电炉（3x3，2 倍速，用电）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['advanced-material-processing', 'chemical-science'], unlocks: ['electric-furnace'] },
       { id: 'automation-3', name: '自动化 3', desc: '解锁组装机 3（速度 1.25）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 120, time: 20, prereq: ['automation-2', 'chemical-science'], unlocks: ['assembler-3'] },
+      { id: 'solar-energy', name: '太阳能', desc: '解锁太阳能板（白天最高 60kW，晚上不发电）', packs: { 'red-science': 1, 'green-science': 1 }, count: 100, time: 15, prereq: ['logistic-science', 'steel-processing'], unlocks: ['solar-panel'] },
+      { id: 'electric-energy-distribution-1', name: '电力输送 1', desc: '解锁中型电线杆（覆盖 7x7，连线 9 格）和大型电线杆（连线 30 格）', packs: { 'red-science': 1, 'green-science': 1 }, count: 120, time: 15, prereq: ['logistic-science', 'steel-processing'], unlocks: ['medium-pole', 'big-pole'] },
+      { id: 'accumulators', name: '蓄电池', desc: '解锁蓄电池（储存 5MJ，白天充电晚上放电）', packs: { 'red-science': 1, 'green-science': 1 }, count: 150, time: 15, prereq: ['solar-energy', 'oil-processing'], unlocks: ['accumulator'] },
+      { id: 'electric-energy-distribution-2', name: '电力输送 2', desc: '解锁广域配电站（覆盖 18x18，连线 18 格）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['electric-energy-distribution-1', 'chemical-science'], unlocks: ['substation'] },
     ] as Tech[]
   ).map((t) => [t.id, t]),
 );
@@ -386,6 +415,37 @@ export const BALANCE = {
 
 /** Ingredients for one rocket part, consumed inside the silo. */
 export const ROCKET_PART: Record<string, number> = { lds: 1, 'rocket-fuel': 1, rcu: 1 };
+
+/** `supply`: tiles beyond the pole's own footprint that it powers; `reach`: max wire length between pole centres. */
+export const POLE_SPECS: Record<string, { supply: number; reach: number }> = {
+  pole: { supply: 2, reach: 7.5 },
+  'medium-pole': { supply: 3, reach: 9 },
+  'big-pole': { supply: 1, reach: 30 },
+  substation: { supply: 8, reach: 18 },
+};
+
+export const SOLAR = {
+  peak: 60e3,
+  /** Full day-night cycle length in ticks (7 minutes). */
+  dayTicks: 7 * 60 * TPS,
+};
+
+export const ACCUMULATOR = {
+  capacity: 5e6,
+  rate: 300e3,
+};
+
+/**
+ * Daylight (0..1) at a point of the day cycle, like Factorio: 50% full day,
+ * 20% dusk, 10% night, 20% dawn.
+ */
+export function daylightAt(tick: number): number {
+  const p = (tick % SOLAR.dayTicks) / SOLAR.dayTicks;
+  if (p < 0.5) return 1;
+  if (p < 0.7) return 1 - (p - 0.5) / 0.2;
+  if (p < 0.8) return 0;
+  return (p - 0.8) / 0.2;
+}
 
 export interface InserterSpec {
   /** Ticks per half swing. */

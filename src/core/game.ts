@@ -1,4 +1,4 @@
-import { BALANCE, BELT_TYPES, canMineCode, DEFAULT_RECIPES, DX, DY, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, OIL_CODE, RECIPES, TECHS, TPS } from './data';
+import { BALANCE, BELT_TYPES, canMineCode, daylightAt, DEFAULT_RECIPES, DX, DY, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, OIL_CODE, RECIPES, TECHS, TPS } from './data';
 import type { Dir, EntityType, Goal, Tech } from './data';
 import { decodeBlueprint, makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
@@ -171,7 +171,7 @@ export class Game implements Sim {
       const kind = ALERT_STATUSES[e.status];
       if (!kind) continue;
       // Idle poles are not interesting; inserters waiting for input are normal.
-      if (e.type === 'pole' && kind === 'no-power') continue;
+      if (ENTITIES[e.type].power === 'pole' && kind === 'no-power') continue;
       let list = out.get(kind);
       if (!list) out.set(kind, (list = []));
       list.push(e);
@@ -195,6 +195,11 @@ export class Game implements Sim {
 
   isResearched(id: string): boolean {
     return this.researched.has(id);
+  }
+
+  /** Daylight 0..1 (drives solar output and the night overlay). */
+  daylight(): number {
+    return daylightAt(this.tick);
   }
 
   techAvailable(id: string): boolean {
@@ -764,7 +769,7 @@ export class Game implements Sim {
     this.tick++;
     if (this.power.dirty) this.power.rebuild(this.entities.values());
     for (const e of this.entities.values()) e.update(this);
-    this.power.tick();
+    this.power.tick(this.daylight());
     this.stats.tick();
     if (this.ghosts.length && this.tick % BALANCE.ghostBuildTicks === 0) this.buildGhosts();
     this.updateCrafting();

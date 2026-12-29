@@ -1,7 +1,22 @@
-import { BALANCE, BELT_TIERS, DX, DY, ENTITIES, ITEMS, OIL_CODE, RECIPES, RESOURCE_COLORS } from '../core/data';
+import { ACCUMULATOR, BALANCE, BELT_TIERS, DX, DY, ENTITIES, ITEMS, OIL_CODE, POLE_SPECS, RECIPES, RESOURCE_COLORS } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
 import type { Blueprint } from '../core/blueprint';
-import { Assembler, Belt, BurnerDrill, Entity, Furnace, Generator, Inserter, Lab, MiningDrill, RocketSilo, Splitter, Underground } from '../core/entities';
+import {
+  Accumulator,
+  Assembler,
+  Belt,
+  BurnerDrill,
+  Entity,
+  Furnace,
+  Generator,
+  Inserter,
+  Lab,
+  MiningDrill,
+  RocketSilo,
+  SolarPanel,
+  Splitter,
+  Underground,
+} from '../core/entities';
 import type { Game } from '../core/game';
 import { hash2 } from '../core/noise';
 
@@ -48,6 +63,7 @@ const STATUS_COLOR: Record<string, string> = {
   'no-research': '#ffb020',
 };
 const POWER_WARN = new Set(['no-power', 'disconnected']);
+const isPole = (e: Entity) => ENTITIES[e.type].power === 'pole';
 
 export class Renderer {
   readonly camera = new Camera();
@@ -100,10 +116,11 @@ export class Renderer {
     for (const e of visible) if (e instanceof Splitter) this.drawSplitter(e, g.tick);
     for (const e of visible) if (e instanceof Underground) this.drawUnderground(e, g, g.tick);
     for (const e of visible) if (e instanceof Belt) this.drawBeltItems(e);
-    for (const e of visible) if (!(e instanceof Belt) && !(e instanceof Inserter) && !(e instanceof Splitter) && !(e instanceof Underground) && e.type !== 'pole') this.drawMachine(e, g.tick);
+    for (const e of visible) if (!(e instanceof Belt) && !(e instanceof Inserter) && !(e instanceof Splitter) && !(e instanceof Underground) && !isPole(e)) this.drawMachine(e, g.tick);
     for (const e of visible) if (e instanceof Inserter) this.drawInserter(e);
-    for (const e of visible) if (e.type === 'pole') this.drawPole(e);
+    for (const e of visible) if (isPole(e)) this.drawPole(e);
     this.drawWires(g, x0, y0, x1, y1);
+    this.drawNight(g);
     this.drawGhosts(g, x0, y0, x1, y1);
 
     if (g.manual) {
@@ -131,7 +148,7 @@ export class Renderer {
         }
         ctx.setLineDash([]);
       }
-      if (e.type === 'pole') this.drawSupplyArea(e.x, e.y, 'rgba(77,210,255,0.18)');
+      if (isPole(e)) this.drawSupplyArea(e.type, e.x, e.y, 'rgba(77,210,255,0.18)');
       if (e instanceof Underground) {
         const p = e.partnerEntity(g);
         if (p) {
@@ -154,37 +171,89 @@ export class Renderer {
 
   // ---------------------------------------------------------------- power
 
-  private drawSupplyArea(px: number, py: number, color: string) {
-    const r = BALANCE.poleSupply;
+  private drawSupplyArea(type: EntityType, px: number, py: number, color: string) {
+    const r = POLE_SPECS[type]?.supply ?? 2;
+    const s = ENTITIES[type].size;
     this.ctx.fillStyle = color;
-    this.ctx.fillRect(px - r, py - r, 2 * r + 1, 2 * r + 1);
+    this.ctx.fillRect(px - r, py - r, 2 * r + s, 2 * r + s);
   }
 
   private drawCoverage(visible: Entity[], overlay: Overlay) {
-    for (const e of visible) if (e.type === 'pole') this.drawSupplyArea(e.x, e.y, 'rgba(77,210,255,0.12)');
+    for (const e of visible) if (isPole(e)) this.drawSupplyArea(e.type, e.x, e.y, 'rgba(77,210,255,0.12)');
     const gh = overlay.ghost;
-    if (gh?.type === 'pole') {
-      this.drawSupplyArea(gh.x, gh.y, 'rgba(77,210,255,0.22)');
+    if (gh && POLE_SPECS[gh.type]) {
+      const s = ENTITIES[gh.type].size;
+      this.drawSupplyArea(gh.type, gh.x, gh.y, 'rgba(77,210,255,0.22)');
       this.ctx.strokeStyle = 'rgba(77,210,255,0.35)';
       this.ctx.lineWidth = 0.04;
       this.ctx.beginPath();
-      this.ctx.arc(gh.x + 0.5, gh.y + 0.5, BALANCE.poleReach, 0, Math.PI * 2);
+      this.ctx.arc(gh.x + s / 2, gh.y + s / 2, POLE_SPECS[gh.type].reach, 0, Math.PI * 2);
       this.ctx.stroke();
     }
   }
 
+  /** Darken the world at night. */
+  private drawNight(g: Game) {
+    const dark = 1 - g.daylight();
+    if (dark <= 0.01) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.fillStyle = `rgba(8,12,40,${(dark * 0.55).toFixed(3)})`;
+    ctx.fillRect(0, 0, this.camera.w, this.camera.h);
+    ctx.restore();
+  }
+
+  /** Point where wires attach to a pole. */
+  private wireAnchor(p: Entity): [number, number] {
+    return [p.x + p.size / 2, p.y + (p.size > 1 ? 0.35 : 0.2)];
+  }
+
   private drawPole(e: Entity) {
     const ctx = this.ctx;
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
-    ctx.fillRect(e.x + 0.42, e.y + 0.45, 0.24, 0.45);
-    ctx.fillStyle = '#7a5a34';
-    ctx.fillRect(e.x + 0.4, e.y + 0.2, 0.2, 0.7);
-    ctx.fillStyle = '#5a4026';
-    ctx.fillRect(e.x + 0.18, e.y + 0.18, 0.64, 0.12);
     const powered = e.net && e.net.capacity > 0;
-    ctx.fillStyle = powered ? '#ffd24d' : '#777';
-    ctx.fillRect(e.x + 0.2, e.y + 0.14, 0.1, 0.06);
-    ctx.fillRect(e.x + 0.7, e.y + 0.14, 0.1, 0.06);
+    const lamp = powered ? '#ffd24d' : '#777';
+    if (e.type === 'pole' || e.type === 'medium-pole') {
+      const wood = e.type === 'pole';
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fillRect(e.x + 0.42, e.y + 0.45, 0.24, 0.45);
+      ctx.fillStyle = wood ? '#7a5a34' : '#8a8f98';
+      ctx.fillRect(e.x + 0.4, e.y + 0.2, 0.2, 0.7);
+      ctx.fillStyle = wood ? '#5a4026' : '#5c626c';
+      ctx.fillRect(e.x + 0.18, e.y + 0.18, 0.64, 0.12);
+      ctx.fillStyle = lamp;
+      ctx.fillRect(e.x + 0.2, e.y + 0.14, 0.1, 0.06);
+      ctx.fillRect(e.x + 0.7, e.y + 0.14, 0.1, 0.06);
+      return;
+    }
+    if (e.type === 'big-pole') {
+      // Lattice tower
+      ctx.strokeStyle = '#6a7080';
+      ctx.lineWidth = 0.08;
+      ctx.beginPath();
+      ctx.moveTo(e.x + 0.3, e.y + 1.9);
+      ctx.lineTo(e.x + 1, e.y + 0.3);
+      ctx.lineTo(e.x + 1.7, e.y + 1.9);
+      ctx.moveTo(e.x + 0.55, e.y + 1.3);
+      ctx.lineTo(e.x + 1.45, e.y + 1.3);
+      ctx.moveTo(e.x + 0.3, e.y + 0.45);
+      ctx.lineTo(e.x + 1.7, e.y + 0.45);
+      ctx.stroke();
+      ctx.fillStyle = lamp;
+      ctx.fillRect(e.x + 0.25, e.y + 0.38, 0.14, 0.1);
+      ctx.fillRect(e.x + 1.61, e.y + 0.38, 0.14, 0.1);
+      return;
+    }
+    // Substation
+    this.box(e.x, e.y, 2, '#3e4a3e', '#5a6a5a');
+    ctx.fillStyle = '#2a322a';
+    ctx.fillRect(e.x + 0.6, e.y + 0.6, 0.8, 0.8);
+    ctx.fillStyle = lamp;
+    for (const [dx, dy] of [[0.3, 0.3], [1.7, 0.3], [0.3, 1.7], [1.7, 1.7]]) {
+      ctx.beginPath();
+      ctx.arc(e.x + dx, e.y + dy, 0.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   private drawWires(g: Game, x0: number, y0: number, x1: number, y1: number) {
@@ -198,12 +267,11 @@ export class Renderer {
       const minY = Math.min(a.y, b.y);
       const maxY = Math.max(a.y, b.y);
       if (maxX < x0 || minX > x1 || maxY < y0 || minY > y1) continue;
-      const ax = a.x + 0.5;
-      const ay = a.y + 0.2;
-      const bx = b.x + 0.5;
-      const by = b.y + 0.2;
+      const [ax, ay] = this.wireAnchor(a);
+      const [bx, by] = this.wireAnchor(b);
+      const sag = Math.min(1.5, 0.3 + Math.hypot(bx - ax, by - ay) * 0.05);
       ctx.moveTo(ax, ay);
-      ctx.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2 + 0.6, bx, by);
+      ctx.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2 + sag, bx, by);
     }
     ctx.stroke();
   }
@@ -721,6 +789,30 @@ export class Renderer {
           ctx.beginPath();
           ctx.arc(e.x + 2.6, e.y + 0.4 - p * 0.5, 0.15 + p * 0.25, 0, Math.PI * 2);
           ctx.fill();
+        }
+        break;
+      }
+      case 'solar-panel': {
+        ctx.fillStyle = '#1c2a48';
+        ctx.fillRect(e.x + 0.06, e.y + 0.06, s - 0.12, s - 0.12);
+        const shine = 0.25 + 0.5 * ((e as SolarPanel).output / 60e3);
+        for (let gy = 0; gy < 3; gy++) {
+          for (let gx = 0; gx < 3; gx++) {
+            ctx.fillStyle = `rgba(70,120,210,${shine.toFixed(2)})`;
+            ctx.fillRect(e.x + 0.14 + gx * 0.92, e.y + 0.14 + gy * 0.92, 0.84, 0.84);
+          }
+        }
+        break;
+      }
+      case 'accumulator': {
+        const a = e as Accumulator;
+        this.box(e.x, e.y, s, '#5a4a2a', '#7a6a3a');
+        for (const cx of [0.55, 1.45]) {
+          ctx.fillStyle = '#2a241a';
+          ctx.fillRect(e.x + cx - 0.25, e.y + 0.35, 0.5, 1.3);
+          const f = a.energy / ACCUMULATOR.capacity;
+          ctx.fillStyle = f > 0.2 ? '#7ce07c' : '#e0a040';
+          ctx.fillRect(e.x + cx - 0.18, e.y + 0.42 + 1.16 * (1 - f), 0.36, 1.16 * f);
         }
         break;
       }

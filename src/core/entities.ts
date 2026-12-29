@@ -1,4 +1,5 @@
 import {
+  ACCUMULATOR,
   ASSEMBLER_SPECS,
   BALANCE,
   BELT_TIERS,
@@ -1285,10 +1286,61 @@ export class Generator extends Entity {
 }
 
 export class Pole extends Entity {
-  readonly type = 'pole';
+  readonly type: EntityType = 'pole';
 
   override update() {
     this.status = this.net && this.net.capacity > 0 ? 'working' : 'no-power';
+  }
+}
+
+export class MediumPole extends Pole {
+  override readonly type: EntityType = 'medium-pole';
+}
+export class BigPole extends Pole {
+  override readonly type: EntityType = 'big-pole';
+}
+export class Substation extends Pole {
+  override readonly type: EntityType = 'substation';
+}
+
+export class SolarPanel extends Entity {
+  readonly type = 'solar-panel';
+  /** Power produced last tick (W), set by the power system. */
+  output = 0;
+
+  override update() {
+    if (!this.net) this.status = 'disconnected';
+    else this.status = this.output > 0 ? 'working' : 'idle';
+  }
+}
+
+export class Accumulator extends Entity {
+  readonly type = 'accumulator';
+  energy = 0;
+
+  /** Max watts it can deliver this tick. */
+  dischargeCap(): number {
+    return Math.min(this.energy * TPS, ACCUMULATOR.rate);
+  }
+  /** Max watts it can absorb this tick. */
+  chargeCap(): number {
+    return Math.min((ACCUMULATOR.capacity - this.energy) * TPS, ACCUMULATOR.rate);
+  }
+  discharge(watts: number) {
+    this.energy = Math.max(0, this.energy - watts / TPS);
+  }
+  charge(watts: number) {
+    this.energy = Math.min(ACCUMULATOR.capacity, this.energy + watts / TPS);
+  }
+
+  override update() {
+    this.status = this.net ? (this.energy > 0 ? 'working' : 'idle') : 'disconnected';
+  }
+  override serialize() {
+    return { ...super.serialize(), energy: this.energy };
+  }
+  override load(d: Record<string, any>) {
+    this.energy = d.energy ?? 0;
   }
 }
 
@@ -1389,6 +1441,11 @@ const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Di
   'assembler-3': Assembler3,
   generator: Generator,
   pole: Pole,
+  'medium-pole': MediumPole,
+  'big-pole': BigPole,
+  substation: Substation,
+  'solar-panel': SolarPanel,
+  accumulator: Accumulator,
   lab: Lab,
   pumpjack: Pumpjack,
   refinery: Refinery,

@@ -1,5 +1,5 @@
-import { BALANCE, ENTITIES } from './data';
-import type { Entity, Generator } from './entities';
+import { ENTITIES, POLE_SPECS, SOLAR } from './data';
+import type { Accumulator, Entity, Generator } from './entities';
 
 /** One connected electric network. Consumers see last tick's satisfaction (one-tick lag). */
 export class PowerNet {
@@ -11,8 +11,13 @@ export class PowerNet {
   capacity = 0;
   lastDemand = 0;
   lastSupplied = 0;
+  solarOutput = 0;
+  /** Accumulator flow last tick: positive = charging, negative = discharging (W). */
+  storageFlow = 0;
   readonly poles: Entity[] = [];
   readonly generators: Generator[] = [];
+  readonly solars: Entity[] = [];
+  readonly accumulators: Accumulator[] = [];
   readonly consumers: Entity[] = [];
 
   /** Register demand for this tick; returns the fraction of power available (0..1). */
@@ -20,26 +25,39 @@ export class PowerNet {
     this.demand += watts;
     return this.satisfaction;
   }
+
+  storedEnergy(): number {
+    return this.accumulators.reduce((s, a) => s + a.energy, 0);
+  }
 }
 
-const isGenerator = (e: Entity): e is Generator => e.type === 'generator';
+function poleSpec(pole: Entity) {
+  return POLE_SPECS[pole.type] ?? POLE_SPECS.pole;
+}
 
-/** Does a pole's supply square touch the entity footprint? */
+/** Does a pole's supply area touch the entity footprint? */
 export function poleCovers(pole: Entity, e: Entity): boolean {
-  const r = BALANCE.poleSupply;
-  return e.x <= pole.x + r && e.x + e.size - 1 >= pole.x - r && e.y <= pole.y + r && e.y + e.size - 1 >= pole.y - r;
+  const r = poleSpec(pole).supply;
+  const x0 = pole.x - r;
+  const y0 = pole.y - r;
+  const x1 = pole.x + pole.size - 1 + r;
+  const y1 = pole.y + pole.size - 1 + r;
+  return e.x <= x1 && e.x + e.size - 1 >= x0 && e.y <= y1 && e.y + e.size - 1 >= y0;
 }
 
+/** Can two poles be wired together (distance between centres within the shorter reach)? */
 export function poleInReach(a: Entity, b: Entity): boolean {
-  const dx = a.x - b.x;
-  const dy = a.y - b.y;
-  return dx * dx + dy * dy <= BALANCE.poleReach * BALANCE.poleReach;
+  const reach = Math.min(poleSpec(a).reach, poleSpec(b).reach);
+  const dx = a.x + a.size / 2 - (b.x + b.size / 2);
+  const dy = a.y + a.size / 2 - (b.y + b.size / 2);
+  return dx * dx + dy * dy <= reach * reach;
 }
 
 export class PowerSystem {
   nets: PowerNet[] = [];
   wires: [Entity, Entity][] = [];
   dirty = true;
+  private daylight = 1;
 
   /** Recompute pole connectivity and which network every electric entity belongs to. */
   rebuild(entities: Iterable<Entity>) {
@@ -78,30 +96,67 @@ export class PowerSystem {
     for (const e of others) {
       const pole = poles.find((p) => poleCovers(p, e));
       if (!pole) continue;
-      e.net = pole.net;
-      if (isGenerator(e)) pole.net!.generators.push(e);
-      else pole.net!.consumers.push(e);
+      const net = pole.net!;
+      e.net = net;
+      if (e.type === 'generator') net.generators.push(e as Generator);
+      else if (e.type === 'solar-panel') net.solars.push(e);
+      else if (e.type === 'accumulator') net.accumulators.push(e as Accumulator);
+      else net.consumers.push(e);
     }
 
     this.nets = [...byRoot.values()];
     for (const net of this.nets) {
-      net.capacity = net.generators.reduce((s, g) => s + g.available(), 0);
+      net.capacity =
+        net.generators.reduce((s, g) => s + g.available(), 0) +
+        net.solars.length * SOLAR.peak * this.daylight +
+        net.accumulators.reduce((s, a) => s + a.dischargeCap(), 0);
       net.satisfaction = net.capacity > 0 ? 1 : 0;
     }
     this.dirty = false;
   }
 
-  /** Settle this tick: generators supply what consumers drew, then compute next tick's satisfaction. */
-  tick() {
+  /**
+   * Settle this tick. Consumers drew `demand * satisfaction`; it is supplied by solar first,
+   * then generators, then accumulators. Leftover solar/generator capacity charges accumulators.
+   */
+  tick(daylight: number) {
+    this.daylight = daylight;
     for (const net of this.nets) {
-      let cap = 0;
-      for (const g of net.generators) cap += g.available();
-      const drawn = Math.min(net.demand * net.satisfaction, cap);
+      const solar = net.solars.length * SOLAR.peak * daylight;
+      let gens = 0;
+      for (const g of net.generators) gens += g.available();
+      let accOut = 0;
+      for (const a of net.accumulators) accOut += a.dischargeCap();
+      const cap = solar + gens + accOut;
+
+      let rest = Math.min(net.demand * net.satisfaction, cap);
+      const drawn = rest;
+      const fromSolar = Math.min(solar, rest);
+      rest -= fromSolar;
+      const fromGen = Math.min(gens, rest);
+      rest -= fromGen;
+      const fromAcc = Math.min(accOut, rest);
+
+      let room = 0;
+      for (const a of net.accumulators) room += a.chargeCap();
+      const chargeSolar = Math.min(room, solar - fromSolar);
+      const chargeGen = Math.min(room - chargeSolar, gens - fromGen);
+
+      const genLoad = fromGen + chargeGen;
       for (const g of net.generators) {
         const a = g.available();
-        g.supply(cap > 0 ? (drawn * a) / cap : 0);
+        g.supply(gens > 0 ? (genLoad * a) / gens : 0);
       }
+      const charge = chargeSolar + chargeGen;
+      for (const a of net.accumulators) {
+        if (fromAcc > 0 && accOut > 0) a.discharge((fromAcc * a.dischargeCap()) / accOut);
+        else if (charge > 0 && room > 0) a.charge((charge * a.chargeCap()) / room);
+      }
+      for (const s of net.solars) (s as { output?: number }).output = net.solars.length ? solar / net.solars.length : 0;
+
       net.capacity = cap;
+      net.solarOutput = solar;
+      net.storageFlow = charge - fromAcc;
       net.lastDemand = net.demand;
       net.lastSupplied = drawn;
       net.satisfaction = cap <= 0 ? 0 : net.demand <= 0 ? 1 : Math.min(1, cap / net.demand);

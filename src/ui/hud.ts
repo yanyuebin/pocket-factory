@@ -1,4 +1,20 @@
-import { BALANCE, BELT_TYPES, BUILD_ORDER, CRAFT_RECIPES, ENTITIES, GOALS, INSERTER_TYPES, ITEMS, RECIPES, ROCKET_PART, SCIENCE_PACKS, TECHS } from '../core/data';
+import {
+  ACCUMULATOR,
+  BALANCE,
+  BELT_TYPES,
+  BUILD_ORDER,
+  CRAFT_RECIPES,
+  ENTITIES,
+  GOALS,
+  INSERTER_TYPES,
+  ITEMS,
+  POLE_SPECS,
+  RECIPES,
+  ROCKET_PART,
+  SCIENCE_PACKS,
+  SOLAR,
+  TECHS,
+} from '../core/data';
 import type { Dir, EntityType } from '../core/data';
 import { bpCost, encodeBlueprint, rotateBlueprint } from '../core/blueprint';
 import type { Blueprint } from '../core/blueprint';
@@ -16,6 +32,8 @@ import {
   Splitter,
   Underground,
   RocketSilo,
+  SolarPanel,
+  Accumulator,
   STATUS_TEXT,
 } from '../core/entities';
 import { Game } from '../core/game';
@@ -101,6 +119,11 @@ const TOOL_LABEL: Record<EntityType, string> = {
   'assembler-2': '组装机2',
   generator: '发电机',
   pole: '电线杆',
+  'medium-pole': '中杆',
+  'big-pole': '大杆',
+  substation: '配电站',
+  'solar-panel': '太阳能',
+  accumulator: '蓄电池',
   lab: '研究中心',
   pumpjack: '抽油机',
   refinery: '炼油厂',
@@ -144,6 +167,8 @@ export class Hud {
   private toasts: HTMLElement;
   private sigs = new Map<HTMLElement, string>();
   private lastRefresh = 0;
+  readonly minimapCanvas: HTMLCanvasElement;
+  showMinimap = localStorage.getItem('pf-minimap') !== '0';
   private statsWindow = 6;
   private statsTab: 'items' | 'power' = 'items';
   private alertCache = new Map<AlertKind, Entity[]>();
@@ -157,11 +182,14 @@ export class Hud {
   ) {
     root.innerHTML = `
       <div id="top"></div>
+      <canvas id="minimap" hidden></canvas>
       <div id="status"></div>
       <div id="toasts"></div>
       <div id="sheet" hidden></div>
       <div id="toolbar"></div>`;
     this.top = root.querySelector('#top')!;
+    this.minimapCanvas = root.querySelector('#minimap')!;
+    this.minimapCanvas.hidden = !this.showMinimap;
     this.status = root.querySelector('#status')!;
     this.sheet = root.querySelector('#sheet')!;
     this.toolbar = root.querySelector('#toolbar')!;
@@ -637,6 +665,11 @@ export class Hud {
         this.selected = null;
         this.overlay.selected = null;
         break;
+      case 'toggle-minimap':
+        this.showMinimap = !this.showMinimap;
+        this.minimapCanvas.hidden = !this.showMinimap;
+        localStorage.setItem('pf-minimap', this.showMinimap ? '1' : '0');
+        break;
       case 'stats-window':
         this.statsWindow = Number(data.n);
         break;
@@ -761,6 +794,7 @@ export class Hud {
     const e = this.selected;
     if (e instanceof Furnace || e instanceof MiningDrill || e instanceof Assembler || e instanceof Lab || e instanceof RocketSilo) values.ent = e.progress;
     if (e instanceof RocketSilo) values.silo = e.parts / BALANCE.rocketParts;
+    if (e instanceof Accumulator) values.acc = e.energy / ACCUMULATOR.capacity;
     if (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator) values.fuel = Math.min(1, e.burner.energy / 4e6);
     if (e?.net) values.power = e.net.satisfaction;
     if (g.research) values.research = (g.researchUnits[g.research] ?? 0) / TECHS[g.research].count;
@@ -788,7 +822,7 @@ export class Hud {
              <span class="dim">${count}</span></div>
              <div class="bar" data-bar="goal"><i></i></div></div>`;
     }
-    return `${goal}<button class="round" data-act="open-stats" aria-label="统计">📊</button><button class="round" data-act="open-menu" aria-label="菜单">☰</button>`;
+    return `${goal}<button class="round" data-act="toggle-minimap" aria-label="小地图">🗺</button><button class="round" data-act="open-stats" aria-label="统计">📊</button><button class="round" data-act="open-menu" aria-label="菜单">☰</button>`;
   }
 
   private renderStatus(g: Game): string {
@@ -868,9 +902,13 @@ export class Hud {
         const pct = Math.round(n.satisfaction * 100);
         nets += `<div class="card net"><b>电网 ${i + 1}</b> <span class="${pct < 100 ? 'bad' : 'good'}">满足率 ${pct}%</span>
           <div class="dim">发电能力 ${watts(n.capacity)} · 用电 ${watts(n.lastDemand)} · 实际供电 ${watts(n.lastSupplied)}</div>
+          ${n.solars.length ? `<div class="dim">☀️ 太阳能 ${n.solars.length} 块，当前 ${watts(n.solarOutput)}</div>` : ''}
+          ${n.accumulators.length ? `<div class="dim">🔋 蓄电池 ${n.accumulators.length} 个，储能 ${(n.storedEnergy() / 1e6).toFixed(1)}/${((n.accumulators.length * ACCUMULATOR.capacity) / 1e6).toFixed(0)} MJ，${n.storageFlow >= 0 ? '充电' : '放电'} ${watts(Math.abs(n.storageFlow))}</div>` : ''}
           <div class="dim">${n.generators.length} 台发电机 · ${n.consumers.length} 台用电设备 · ${n.poles.length} 根电线杆</div></div>`;
       });
-      return `${this.head('统计')}${tabs}${nets || '<div class="dim">还没有电网。建造发电机和电线杆后这里会显示用电情况。</div>'}`;
+      const day = g.daylight();
+      const clock = day >= 1 ? '☀️ 白天' : day <= 0 ? '🌙 夜晚' : '🌗 黄昏/黎明';
+      return `${this.head('统计', `<span class="dim">${clock}（日照 ${Math.round(day * 100)}%）</span>`)}${tabs}${nets || '<div class="dim">还没有电网。建造发电机和电线杆后这里会显示用电情况。</div>'}`;
     }
     const windows = STATS_WINDOWS.map(([n, label]) => `<button class="${this.statsWindow === n ? 'on' : ''}" data-act="stats-window" data-n="${n}">${label}</button>`).join('');
     const rates = g.stats.rates(this.statsWindow);
@@ -1132,8 +1170,16 @@ export class Hud {
         e.held ? `手上：${ITEMS[e.held].name}×${e.heldCount}` : ''
       }</div>`;
       if (s.filter) body += this.filterPicker(e.filter, false);
-    } else if (e.type === 'pole') {
-      body += `<div class="dim">为周围 5x5 范围内的设备供电，自动连接 ${BALANCE.poleReach} 格内的其它电线杆。</div>`;
+    } else if (POLE_SPECS[e.type]) {
+      const s = POLE_SPECS[e.type];
+      const area = 2 * s.supply + e.size;
+      body += `<div class="dim">为周围 ${area}x${area} 范围内的设备供电，自动连接 ${s.reach} 格内的其它电线杆。</div>`;
+    } else if (e instanceof SolarPanel) {
+      body += `<div class="dim">当前发电 ${watts(e.output)} / 峰值 ${watts(SOLAR.peak)} · 日照 ${Math.round(g.daylight() * 100)}%</div>`;
+    } else if (e instanceof Accumulator) {
+      body += `<div class="label">储能 ${(e.energy / 1e6).toFixed(2)} / ${(ACCUMULATOR.capacity / 1e6).toFixed(0)} MJ</div>
+        <div class="bar" data-bar="acc"><i></i></div>
+        <div class="dim">有多余电力时充电（最大 ${watts(ACCUMULATOR.rate)}），电力不足时放电。</div>`;
     }
     body += this.renderPower(e);
 

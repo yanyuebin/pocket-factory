@@ -139,6 +139,24 @@ button:active {
 
 /* ------------------------------------------------------------ status chips */
 
+#minimap {
+  position: absolute;
+  top: calc(var(--safe-t) + 70px);
+  right: calc(var(--safe-r) + 8px);
+  width: 112px;
+  height: 112px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  image-rendering: pixelated;
+  background: #2b261d;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  touch-action: manipulation;
+}
+
+#minimap[hidden] {
+  display: none;
+}
+
 #status {
   position: absolute;
   top: calc(var(--safe-t) + 70px);

@@ -3,6 +3,7 @@ import { BALANCE, TPS } from './core/data';
 import { Game } from './core/game';
 import { deserialize, loadFromStorage, SAVE_KEY, saveToStorage } from './core/save';
 import { Input } from './input/input';
+import { Minimap } from './render/minimap';
 import { Renderer } from './render/renderer';
 import { Hud } from './ui/hud';
 
@@ -70,6 +71,8 @@ const hud = new Hud(hudRoot, () => game, {
 });
 
 new Input(canvas, renderer.camera, hud.handlers);
+const minimap = new Minimap(hud.minimapCanvas, () => game, renderer.camera);
+let lastMinimap = 0;
 
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).pf = { get game() { return game; }, renderer, hud };
@@ -161,6 +164,10 @@ function frame(now: number) {
   if (n === 8 || catchingUp) acc = 0;
   renderer.draw(hud.overlay);
   hud.frame(now);
+  if (hud.showMinimap && now - lastMinimap > 400) {
+    lastMinimap = now;
+    minimap.draw();
+  }
   requestAnimationFrame(frame);
 }
 
