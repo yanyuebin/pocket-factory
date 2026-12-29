@@ -5,17 +5,27 @@ export const TPS = 60;
 
 export type EntityType =
   | 'belt'
+  | 'fast-belt'
+  | 'express-belt'
   | 'splitter'
   | 'underground'
+  | 'fast-underground'
+  | 'express-underground'
   | 'inserter'
   | 'fast-inserter'
+  | 'long-inserter'
+  | 'filter-inserter'
+  | 'stack-inserter'
   | 'chest'
   | 'steel-chest'
   | 'burner-drill'
   | 'electric-drill'
   | 'furnace'
+  | 'steel-furnace'
+  | 'electric-furnace'
   | 'assembler'
   | 'assembler-2'
+  | 'assembler-3'
   | 'generator'
   | 'pole'
   | 'lab'
@@ -23,6 +33,21 @@ export type EntityType =
   | 'refinery'
   | 'chemical-plant'
   | 'rocket-silo';
+
+/** Belt-like tiers: speed in tiles/second and underground range. */
+export const BELT_TIERS: Record<string, { speed: number; range: number; color: string }> = {
+  belt: { speed: 1.875, range: 5, color: '#d4ad2e' },
+  'fast-belt': { speed: 3.75, range: 7, color: '#d0493a' },
+  'express-belt': { speed: 5.625, range: 9, color: '#3a86d8' },
+};
+export const UNDERGROUND_TIER: Record<string, string> = {
+  underground: 'belt',
+  'fast-underground': 'fast-belt',
+  'express-underground': 'express-belt',
+};
+export const BELT_TYPES = new Set<EntityType>(['belt', 'fast-belt', 'express-belt']);
+export const UNDERGROUND_TYPES = new Set<EntityType>(['underground', 'fast-underground', 'express-underground']);
+export const INSERTER_TYPES = new Set<EntityType>(['inserter', 'fast-inserter', 'long-inserter', 'filter-inserter', 'stack-inserter']);
 export type ItemShape = 'ore' | 'plate' | 'part' | 'building' | 'fluid';
 
 export interface ItemDef {
@@ -63,17 +88,27 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'rocket-fuel', name: '火箭燃料', short: '燃', color: '#d8702a', stack: 10, shape: 'part', fuel: 100e6 },
   { id: 'rcu', name: '火箭控制单元', short: '控', color: '#2ab0a0', stack: 10, shape: 'part' },
   { id: 'belt', name: '传送带', short: '带', color: '#e6c13a', stack: 100, shape: 'building', place: 'belt' },
+  { id: 'fast-belt', name: '高速传送带', short: '红带', color: '#d0493a', stack: 100, shape: 'building', place: 'fast-belt' },
+  { id: 'express-belt', name: '极速传送带', short: '蓝带', color: '#3a86d8', stack: 100, shape: 'building', place: 'express-belt' },
   { id: 'splitter', name: '分流器', short: '分', color: '#d9a82a', stack: 50, shape: 'building', place: 'splitter' },
   { id: 'underground', name: '地下传送带', short: '地', color: '#b8952a', stack: 50, shape: 'building', place: 'underground' },
+  { id: 'fast-underground', name: '高速地下传送带', short: '红地', color: '#a83a2e', stack: 50, shape: 'building', place: 'fast-underground' },
+  { id: 'express-underground', name: '极速地下传送带', short: '蓝地', color: '#2e6aa8', stack: 50, shape: 'building', place: 'express-underground' },
   { id: 'inserter', name: '机械臂', short: '臂', color: '#e0a030', stack: 50, shape: 'building', place: 'inserter' },
   { id: 'fast-inserter', name: '快速机械臂', short: '快', color: '#3a8ee0', stack: 50, shape: 'building', place: 'fast-inserter' },
+  { id: 'long-inserter', name: '长臂机械臂', short: '长', color: '#c8453a', stack: 50, shape: 'building', place: 'long-inserter' },
+  { id: 'filter-inserter', name: '过滤机械臂', short: '滤', color: '#9a5ad0', stack: 50, shape: 'building', place: 'filter-inserter' },
+  { id: 'stack-inserter', name: '堆叠机械臂', short: '叠', color: '#5ab040', stack: 50, shape: 'building', place: 'stack-inserter' },
   { id: 'chest', name: '铁箱', short: '箱', color: '#8a8f95', stack: 50, shape: 'building', place: 'chest' },
   { id: 'steel-chest', name: '钢箱', short: '钢箱', color: '#5d6a78', stack: 50, shape: 'building', place: 'steel-chest' },
   { id: 'burner-drill', name: '燃料采矿机', short: '钻', color: '#b08a3a', stack: 50, shape: 'building', place: 'burner-drill' },
   { id: 'electric-drill', name: '电力采矿机', short: '电钻', color: '#3f7fae', stack: 50, shape: 'building', place: 'electric-drill' },
   { id: 'furnace', name: '石炉', short: '炉', color: '#9b8366', stack: 50, shape: 'building', place: 'furnace' },
+  { id: 'steel-furnace', name: '钢炉', short: '钢炉', color: '#6a6e78', stack: 50, shape: 'building', place: 'steel-furnace' },
+  { id: 'electric-furnace', name: '电炉', short: '电炉', color: '#7a5aa8', stack: 50, shape: 'building', place: 'electric-furnace' },
   { id: 'assembler', name: '组装机', short: '组', color: '#5f7fa8', stack: 50, shape: 'building', place: 'assembler' },
   { id: 'assembler-2', name: '组装机 2', short: '组2', color: '#4f8f8a', stack: 50, shape: 'building', place: 'assembler-2' },
+  { id: 'assembler-3', name: '组装机 3', short: '组3', color: '#7a8a3a', stack: 50, shape: 'building', place: 'assembler-3' },
   { id: 'generator', name: '燃煤发电机', short: '发电', color: '#8a5a3a', stack: 20, shape: 'building', place: 'generator' },
   { id: 'pole', name: '电线杆', short: '杆', color: '#9a7b4f', stack: 50, shape: 'building', place: 'pole' },
   { id: 'lab', name: '研究中心', short: '研', color: '#5a9ad0', stack: 20, shape: 'building', place: 'lab' },
@@ -116,13 +151,23 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
   underground: { type: 'underground', name: '地下传送带', size: 1, rotatable: true },
   inserter: { type: 'inserter', name: '机械臂', size: 1, rotatable: true },
   'fast-inserter': { type: 'fast-inserter', name: '快速机械臂', size: 1, rotatable: true, power: 'consumer' },
+  'long-inserter': { type: 'long-inserter', name: '长臂机械臂', size: 1, rotatable: true, power: 'consumer' },
+  'filter-inserter': { type: 'filter-inserter', name: '过滤机械臂', size: 1, rotatable: true, power: 'consumer' },
+  'stack-inserter': { type: 'stack-inserter', name: '堆叠机械臂', size: 1, rotatable: true, power: 'consumer' },
+  'fast-belt': { type: 'fast-belt', name: '高速传送带', size: 1, rotatable: true },
+  'express-belt': { type: 'express-belt', name: '极速传送带', size: 1, rotatable: true },
+  'fast-underground': { type: 'fast-underground', name: '高速地下传送带', size: 1, rotatable: true },
+  'express-underground': { type: 'express-underground', name: '极速地下传送带', size: 1, rotatable: true },
   chest: { type: 'chest', name: '铁箱', size: 1, rotatable: false },
   'steel-chest': { type: 'steel-chest', name: '钢箱', size: 1, rotatable: false },
   'burner-drill': { type: 'burner-drill', name: '燃料采矿机', size: 2, rotatable: true, miningArea: 2, mines: 'ore' },
   'electric-drill': { type: 'electric-drill', name: '电力采矿机', size: 3, rotatable: true, power: 'consumer', miningArea: 5, mines: 'ore' },
   furnace: { type: 'furnace', name: '石炉', size: 2, rotatable: false },
+  'steel-furnace': { type: 'steel-furnace', name: '钢炉', size: 2, rotatable: false },
+  'electric-furnace': { type: 'electric-furnace', name: '电炉', size: 3, rotatable: false, power: 'consumer' },
   assembler: { type: 'assembler', name: '组装机', size: 3, rotatable: false, power: 'consumer' },
   'assembler-2': { type: 'assembler-2', name: '组装机 2', size: 3, rotatable: false, power: 'consumer' },
+  'assembler-3': { type: 'assembler-3', name: '组装机 3', size: 3, rotatable: false, power: 'consumer' },
   generator: { type: 'generator', name: '燃煤发电机', size: 3, rotatable: false, power: 'producer' },
   pole: { type: 'pole', name: '电线杆', size: 1, rotatable: false, power: 'pole' },
   lab: { type: 'lab', name: '研究中心', size: 3, rotatable: false, power: 'consumer' },
@@ -134,17 +179,27 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
 
 export const BUILD_ORDER: EntityType[] = [
   'belt',
+  'fast-belt',
+  'express-belt',
   'underground',
+  'fast-underground',
+  'express-underground',
   'splitter',
   'inserter',
   'fast-inserter',
+  'long-inserter',
+  'filter-inserter',
+  'stack-inserter',
   'burner-drill',
   'electric-drill',
   'furnace',
+  'steel-furnace',
+  'electric-furnace',
   'chest',
   'steel-chest',
   'assembler',
   'assembler-2',
+  'assembler-3',
   'generator',
   'pole',
   'lab',
@@ -182,6 +237,16 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('underground', '地下传送带', 'craft', 1, { 'iron-plate': 10, belt: 5 }, { underground: 2 }),
     R('inserter', '机械臂', 'craft', 0.5, { circuit: 1, 'iron-gear': 1, 'iron-plate': 1 }, { inserter: 1 }),
     R('fast-inserter', '快速机械臂', 'craft', 0.5, { circuit: 2, 'iron-plate': 2, inserter: 1 }, { 'fast-inserter': 1 }),
+    R('long-inserter', '长臂机械臂', 'craft', 0.5, { inserter: 1, 'iron-gear': 1, 'iron-plate': 1 }, { 'long-inserter': 1 }),
+    R('filter-inserter', '过滤机械臂', 'craft', 0.5, { 'fast-inserter': 1, circuit: 4 }, { 'filter-inserter': 1 }),
+    R('stack-inserter', '堆叠机械臂', 'craft', 0.5, { 'fast-inserter': 1, 'advanced-circuit': 1, circuit: 15, 'iron-gear': 15 }, { 'stack-inserter': 1 }),
+    R('fast-belt', '高速传送带', 'craft', 0.5, { 'iron-gear': 5, belt: 1 }, { 'fast-belt': 1 }),
+    R('express-belt', '极速传送带', 'craft', 0.5, { 'iron-gear': 10, 'fast-belt': 1, petroleum: 2 }, { 'express-belt': 1 }),
+    R('fast-underground', '高速地下传送带', 'craft', 2, { 'iron-gear': 40, underground: 2 }, { 'fast-underground': 2 }),
+    R('express-underground', '极速地下传送带', 'craft', 2, { 'iron-gear': 80, 'fast-underground': 2, petroleum: 4 }, { 'express-underground': 2 }),
+    R('steel-furnace', '钢炉', 'craft', 3, { 'steel-plate': 6, 'stone-brick': 10 }, { 'steel-furnace': 1 }),
+    R('electric-furnace', '电炉', 'craft', 5, { 'steel-plate': 10, 'advanced-circuit': 5, 'stone-brick': 10 }, { 'electric-furnace': 1 }),
+    R('assembler-3', '组装机 3', 'craft', 0.5, { 'assembler-2': 2, 'advanced-circuit': 10 }, { 'assembler-3': 1 }),
     R('chest', '铁箱', 'craft', 0.5, { 'iron-plate': 8 }, { chest: 1 }),
     R('steel-chest', '钢箱', 'craft', 0.5, { 'steel-plate': 8 }, { 'steel-chest': 1 }),
     R('furnace', '石炉', 'craft', 0.5, { stone: 5 }, { furnace: 1 }),
@@ -251,7 +316,7 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
     [
       { id: 'electric-mining', name: '电力采矿', desc: '解锁电力采矿机（3x3，开采 5x5 范围）', packs: { 'red-science': 1 }, count: 10, time: 10, prereq: [], unlocks: ['electric-drill'] },
       { id: 'logistics', name: '物流学', desc: '解锁地下传送带（最远 5 格）和分流器（三向轮流分配，可设过滤）', packs: { 'red-science': 1 }, count: 20, time: 10, prereq: [], unlocks: ['underground', 'splitter'] },
-      { id: 'fast-inserter', name: '快速机械臂', desc: '解锁快速机械臂（速度 3 倍，需要电力）', packs: { 'red-science': 1 }, count: 20, time: 10, prereq: [], unlocks: ['fast-inserter'] },
+      { id: 'fast-inserter', name: '快速机械臂', desc: '解锁快速机械臂（速度 3 倍）、长臂机械臂（隔一格抓放）、过滤机械臂（只搬指定物品）', packs: { 'red-science': 1 }, count: 20, time: 10, prereq: [], unlocks: ['fast-inserter', 'long-inserter', 'filter-inserter'] },
       { id: 'steel-processing', name: '钢材冶炼', desc: '石炉可将 5 铁板炼成 1 钢材；解锁钢箱（32 格）', packs: { 'red-science': 1 }, count: 30, time: 10, prereq: [], unlocks: ['steel-plate', 'steel-chest'] },
       { id: 'logistic-science', name: '物流研究包', desc: '解锁物流研究包', packs: { 'red-science': 1 }, count: 40, time: 10, prereq: [], unlocks: ['green-science'] },
       { id: 'automation-2', name: '自动化 2', desc: '解锁组装机 2（速度 0.75）', packs: { 'red-science': 1, 'green-science': 1 }, count: 40, time: 15, prereq: ['logistic-science', 'steel-processing'], unlocks: ['assembler-2'] },
@@ -262,6 +327,12 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
       { id: 'chemical-science', name: '化工研究包', desc: '解锁化工研究包（高级电路 + 发动机 + 硫磺）', packs: { 'red-science': 1, 'green-science': 1 }, count: 75, time: 15, prereq: ['advanced-electronics', 'engine'], unlocks: ['blue-science'] },
       { id: 'mining-productivity-2', name: '采矿效率 2', desc: '所有采矿机速度再 +25%', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 80, time: 20, prereq: ['mining-productivity', 'chemical-science'], unlocks: [], miningBonus: 0.25 },
       { id: 'rocket-silo', name: '火箭发射井', desc: '解锁火箭发射井及火箭零件：低密度结构、火箭燃料、火箭控制单元', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['chemical-science'], unlocks: ['rocket-silo', 'lds', 'rocket-fuel', 'rcu'] },
+      { id: 'logistics-2', name: '物流学 2', desc: '解锁高速传送带（2 倍速）和高速地下传送带（最远 7 格）', packs: { 'red-science': 1, 'green-science': 1 }, count: 60, time: 15, prereq: ['logistics', 'logistic-science'], unlocks: ['fast-belt', 'fast-underground'] },
+      { id: 'advanced-material-processing', name: '高级材料处理', desc: '解锁钢炉（2 倍速，烧燃料）', packs: { 'red-science': 1, 'green-science': 1 }, count: 75, time: 15, prereq: ['steel-processing', 'logistic-science'], unlocks: ['steel-furnace'] },
+      { id: 'stack-inserter', name: '堆叠机械臂', desc: '解锁堆叠机械臂（每次搬 4 个同种物品）', packs: { 'red-science': 1, 'green-science': 1 }, count: 100, time: 15, prereq: ['fast-inserter', 'advanced-electronics'], unlocks: ['stack-inserter'] },
+      { id: 'logistics-3', name: '物流学 3', desc: '解锁极速传送带（3 倍速）和极速地下传送带（最远 9 格）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['logistics-2', 'chemical-science'], unlocks: ['express-belt', 'express-underground'] },
+      { id: 'advanced-material-processing-2', name: '高级材料处理 2', desc: '解锁电炉（3x3，2 倍速，用电）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['advanced-material-processing', 'chemical-science'], unlocks: ['electric-furnace'] },
+      { id: 'automation-3', name: '自动化 3', desc: '解锁组装机 3（速度 1.25）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 120, time: 20, prereq: ['automation-2', 'chemical-science'], unlocks: ['assembler-3'] },
     ] as Tech[]
   ).map((t) => [t.id, t]),
 );
@@ -315,6 +386,41 @@ export const BALANCE = {
 
 /** Ingredients for one rocket part, consumed inside the silo. */
 export const ROCKET_PART: Record<string, number> = { lds: 1, 'rocket-fuel': 1, rcu: 1 };
+
+export interface InserterSpec {
+  /** Ticks per half swing. */
+  swing: number;
+  /** Watts (0 = needs no power). */
+  power: number;
+  /** Tiles between the inserter and its pickup/drop tiles. */
+  reach: number;
+  /** Max items per swing. */
+  stack: number;
+  /** Only moves the configured item. */
+  filter?: boolean;
+}
+
+export const INSERTER_SPECS: Record<string, InserterSpec> = {
+  inserter: { swing: 36, power: 0, reach: 1, stack: 1 },
+  'fast-inserter': { swing: 12, power: 46e3, reach: 1, stack: 1 },
+  'long-inserter': { swing: 26, power: 20e3, reach: 2, stack: 1 },
+  'filter-inserter': { swing: 12, power: 53e3, reach: 1, stack: 1, filter: true },
+  'stack-inserter': { swing: 12, power: 133e3, reach: 1, stack: 4 },
+};
+
+export const FURNACE_SPECS: Record<string, { speed: number; power: number; electric: boolean }> = {
+  furnace: { speed: 1, power: 90e3, electric: false },
+  'steel-furnace': { speed: 2, power: 90e3, electric: false },
+  'electric-furnace': { speed: 2, power: 180e3, electric: true },
+};
+
+export const ASSEMBLER_SPECS: Record<string, { speed: number; power: number; category: 'craft' | 'refine' | 'chem' }> = {
+  assembler: { speed: 0.5, power: 75e3, category: 'craft' },
+  'assembler-2': { speed: 0.75, power: 150e3, category: 'craft' },
+  'assembler-3': { speed: 1.25, power: 375e3, category: 'craft' },
+  refinery: { speed: 1, power: 300e3, category: 'refine' },
+  'chemical-plant': { speed: 1, power: 200e3, category: 'chem' },
+};
 
 export interface Goal {
   text: string;

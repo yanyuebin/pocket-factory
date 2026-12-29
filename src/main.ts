@@ -13,6 +13,7 @@ let game: Game = Game.create();
 const saved = loadFromStorage(localStorage);
 let restoredCamera: { x: number; y: number; zoom: number } | undefined;
 let offlineTicks = 0;
+let loadFailed = false;
 if (saved) {
   try {
     game = deserialize(saved);
@@ -20,7 +21,14 @@ if (saved) {
     const away = (Date.now() - saved.savedAt) / 1000;
     offlineTicks = Math.floor(Math.min(Math.max(away, 0), BALANCE.maxOfflineSeconds) * TPS);
   } catch (err) {
+    // Keep the unreadable save so the next autosave can't destroy the player's progress.
     console.error('Failed to load save, starting fresh', err);
+    loadFailed = true;
+    try {
+      localStorage.setItem(`${SAVE_KEY}.backup-${Date.now()}`, localStorage.getItem(SAVE_KEY) ?? '');
+    } catch {
+      // Out of quota: nothing more we can do.
+    }
   }
 }
 
@@ -149,7 +157,8 @@ function frame(now: number) {
 }
 
 catchUp(offlineTicks, () => {
-  if (!saved) hud.toast('欢迎！先点击右下方的石头矿手动采集，或打开 🎒 背包看看');
+  if (loadFailed) hud.toast('⚠️ 存档读取失败，已备份旧存档并开始新游戏');
+  else if (!saved) hud.toast('欢迎！先点击右下方的石头矿手动采集，或打开 🎒 背包看看');
   last = performance.now();
   requestAnimationFrame(frame);
 });

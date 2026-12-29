@@ -1,5 +1,23 @@
-import { BALANCE, canMineCode, DX, DY, ENTITIES, ITEMS, RECIPES, ROCKET_PART, SCIENCE_PACKS, SMELT_BY_INPUT, TECHS, TPS } from './data';
-import type { Dir, EntityType, Recipe, Tech } from './data';
+import {
+  ASSEMBLER_SPECS,
+  BALANCE,
+  BELT_TIERS,
+  canMineCode,
+  DX,
+  DY,
+  ENTITIES,
+  FURNACE_SPECS,
+  INSERTER_SPECS,
+  ITEMS,
+  RECIPES,
+  ROCKET_PART,
+  SCIENCE_PACKS,
+  SMELT_BY_INPUT,
+  TECHS,
+  TPS,
+  UNDERGROUND_TIER,
+} from './data';
+import type { Dir, EntityType, InserterSpec, Recipe, Tech } from './data';
 import { Inventory } from './inventory';
 import type { PowerNet } from './power';
 import type { World } from './world';
@@ -11,6 +29,7 @@ export interface Sim {
   entityById(id: number): Entity | undefined;
   /** Incremented whenever entities are added, removed or rotated (for cached neighbour lookups). */
   topology: number;
+  tick: number;
   recordProduced(item: string, n?: number): void;
   isUnlocked(recipe: string): boolean;
   currentTech(): Tech | null;
@@ -162,6 +181,8 @@ export interface BeltItem {
   item: string;
   pos: number; // 0 = entry edge, 1 = exit edge
   lane: Lane;
+  /** Tick the item last moved (so an item handed to the next belt isn't moved twice in one tick). */
+  t?: number;
 }
 
 const leftOf = (d: number) => (d + 3) % 4;
@@ -180,27 +201,44 @@ abstract class LaneTrack extends Entity {
   /** Sorted by ascending pos. */
   items: BeltItem[] = [];
 
+  /** Belt tier key in BELT_TIERS ('belt' | 'fast-belt' | 'express-belt'). */
+  abstract get tier(): string;
+
+  /** Tiles per tick. */
+  get speed(): number {
+    return BELT_TIERS[this.tier].speed / TPS;
+  }
+
   gapAt(pos: number, lane: Lane): boolean {
     const s = BALANCE.beltSpacing - 1e-6;
     return this.items.every((it) => it.lane !== lane || Math.abs(it.pos - pos) >= s);
   }
 
-  insertAt(item: string, pos: number, lane: Lane) {
-    this.items.push({ item, pos, lane });
+  insertAt(item: string, pos: number, lane: Lane, t?: number) {
+    this.items.push({ item, pos, lane, t });
     this.items.sort((a, b) => a.pos - b.pos);
   }
 
-  /** Advance items toward `end`; returns items (per lane, front-most) that reached the end. */
-  protected advance(end: number): BeltItem[] {
+  /**
+   * Advance items toward `end`. The front item of each lane may overshoot `end` by up to one
+   * tick of movement (kept when handed on, clamped back if the hand-off fails).
+   * Returns the front-most item per lane that reached the end.
+   */
+  protected advance(end: number, tick: number): BeltItem[] {
     const items = this.items;
-    let limit0 = end;
-    let limit1 = end;
+    const speed = this.speed;
+    let limit0 = end + speed;
+    let limit1 = end + speed;
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i];
       const limit = it.lane === 0 ? limit0 : limit1;
-      it.pos = Math.max(it.pos, Math.min(it.pos + BALANCE.beltSpeed, limit));
-      if (it.lane === 0) limit0 = it.pos - BALANCE.beltSpacing;
-      else limit1 = it.pos - BALANCE.beltSpacing;
+      if (it.t !== tick) {
+        it.pos = Math.max(it.pos, Math.min(it.pos + speed, limit));
+        it.t = tick;
+      }
+      const next = Math.min(it.pos, end) - BALANCE.beltSpacing;
+      if (it.lane === 0) limit0 = next;
+      else limit1 = next;
     }
     READY.length = 0;
     let seen0 = false;
@@ -213,6 +251,15 @@ abstract class LaneTrack extends Entity {
       if (it.pos >= end) READY.push(it);
     }
     return READY;
+  }
+
+  /** Try to hand ready items to `target`; failed ones wait at the end of the track. */
+  protected handOff(sim: Sim, ready: BeltItem[], target: Entity | undefined, end: number) {
+    for (let i = 0; i < ready.length; i++) {
+      const it = ready[i];
+      if (feed(sim, target, it.item, it.lane, this.dir, it.pos - end)) this.removeItem(it);
+      else it.pos = end;
+    }
   }
 
   protected removeItem(it: BeltItem) {
@@ -244,24 +291,26 @@ function feedsFrom(e: Entity | undefined, dir: number): boolean {
 /**
  * Move an item that is leaving tile (sx, sy) in direction `moveDir` into `target`.
  * Handles straight joins, curves (lanes preserved) and side-loading (onto the near lane).
+ * `overshoot` is how far past the source's end the item already travelled this tick.
  */
-export function feed(sim: Sim, target: Entity | undefined, item: string, lane: Lane, moveDir: number): boolean {
+export function feed(sim: Sim, target: Entity | undefined, item: string, lane: Lane, moveDir: number, overshoot = 0): boolean {
   if (!target) return false;
+  const p = Math.max(0, overshoot);
   if (target instanceof Belt) {
     if (target.dir === (moveDir + 2) % 4) return false;
     if (target.dir === moveDir || target.curveFrom(sim) === (moveDir + 2) % 4) {
-      if (!target.gapAt(0, lane)) return false;
-      target.insertAt(item, 0, lane);
+      if (!target.gapAt(p, lane)) return false;
+      target.insertAt(item, p, lane, sim.tick);
       return true;
     }
     const near: Lane = moveDir === rightOf(target.dir) ? 0 : 1;
     if (!target.gapAt(0.5, near)) return false;
-    target.insertAt(item, 0.5, near);
+    target.insertAt(item, 0.5, near, sim.tick);
     return true;
   }
   if (target instanceof Underground) {
-    if (target.mode !== 'in' || target.dir !== moveDir || !target.gapAt(0, lane)) return false;
-    target.insertAt(item, 0, lane);
+    if (target.mode !== 'in' || target.dir !== moveDir || !target.gapAt(p, lane)) return false;
+    target.insertAt(item, p, lane, sim.tick);
     return true;
   }
   if (target instanceof Splitter) return target.accept(item, lane);
@@ -269,7 +318,10 @@ export function feed(sim: Sim, target: Entity | undefined, item: string, lane: L
 }
 
 export class Belt extends LaneTrack {
-  readonly type = 'belt';
+  readonly type: EntityType = 'belt';
+  get tier(): string {
+    return this.type;
+  }
   /** Side the belt curves in from (set each update; used for rendering). */
   curve: number | null = null;
   private curveVersion = -1;
@@ -329,11 +381,7 @@ export class Belt extends LaneTrack {
       return;
     }
     const next = sim.entityAt(this.x + DX[this.dir], this.y + DY[this.dir]);
-    const ready = this.advance(1);
-    for (let i = 0; i < ready.length; i++) {
-      const it = ready[i];
-      if (feed(sim, next, it.item, it.lane, this.dir)) this.removeItem(it);
-    }
+    this.handOff(sim, this.advance(1, sim.tick), next, 1);
     this.status = 'working';
   }
 }
@@ -411,9 +459,18 @@ export class Splitter extends Entity {
  * (pos 0 .. distance+1) and hands them to whatever is in front of its paired exit.
  */
 export class Underground extends LaneTrack {
-  readonly type = 'underground';
+  readonly type: EntityType = 'underground';
   mode: 'in' | 'out' = 'in';
   partner: number | null = null;
+
+  get tier(): string {
+    return UNDERGROUND_TIER[this.type];
+  }
+
+  /** Max distance from entrance to exit. */
+  get range(): number {
+    return BELT_TIERS[this.tier].range;
+  }
 
   partnerEntity(sim: Sim | null): Underground | null {
     if (this.partner === null || !sim) return null;
@@ -458,13 +515,14 @@ export class Underground extends LaneTrack {
       return;
     }
     const end = this.span(sim);
-    const ready = this.advance(end);
+    const ready = this.advance(end, sim.tick);
     if (!exit) {
+      for (const it of ready) it.pos = end;
       this.status = 'blocked';
       return;
     }
     const target = sim.entityAt(exit.x + DX[this.dir], exit.y + DY[this.dir]);
-    for (const it of ready) if (feed(sim, target, it.item, it.lane, this.dir)) this.removeItem(it);
+    this.handOff(sim, ready, target, end);
     this.status = 'working';
   }
 
@@ -478,21 +536,51 @@ export class Underground extends LaneTrack {
   }
 }
 
+export class FastBelt extends Belt {
+  override readonly type: EntityType = 'fast-belt';
+}
+export class ExpressBelt extends Belt {
+  override readonly type: EntityType = 'express-belt';
+}
+export class FastUnderground extends Underground {
+  override readonly type: EntityType = 'fast-underground';
+}
+export class ExpressUnderground extends Underground {
+  override readonly type: EntityType = 'express-underground';
+}
+
 // ---------------------------------------------------------------- Inserters
 
 export class Inserter extends Entity {
   readonly type: EntityType = 'inserter';
   held: string | null = null;
+  heldCount = 0;
+  /** Item whitelist for filter inserters. */
+  filter: string | null = null;
   /** 0 = waiting at pickup, 1 = swinging to drop with item, 2 = returning. */
   phase = 0;
   timer = 0;
 
+  get spec(): InserterSpec {
+    return INSERTER_SPECS[this.type];
+  }
+
   get swingTicks(): number {
-    return this.type === 'fast-inserter' ? BALANCE.fastInserterSwingTicks : BALANCE.inserterSwingTicks;
+    return this.spec.swing;
   }
 
   get power(): number {
-    return this.type === 'fast-inserter' ? BALANCE.fastInserterPower : 0;
+    return this.spec.power;
+  }
+
+  /** Pickup and drop tiles. */
+  pickupTile(): [number, number] {
+    const r = this.spec.reach;
+    return [this.x - DX[this.dir] * r, this.y - DY[this.dir] * r];
+  }
+  dropTile(): [number, number] {
+    const r = this.spec.reach;
+    return [this.x + DX[this.dir] * r, this.y + DY[this.dir] * r];
   }
 
   /** Arm position: 0 = over pickup tile, 1 = over drop tile. */
@@ -508,26 +596,37 @@ export class Inserter extends Entity {
     return this.power ? this.drawPower(this.power) : 1;
   }
 
+  private wants(item: string): boolean {
+    return !this.spec.filter || item === this.filter;
+  }
+
   override update(sim: Sim) {
-    const fx = this.x + DX[this.dir];
-    const fy = this.y + DY[this.dir];
+    const [fx, fy] = this.dropTile();
     if (this.phase === 0) {
       if (this.power && (!this.net || this.net.satisfaction <= 0)) {
         this.status = this.net ? 'no-power' : 'disconnected';
         return;
       }
-      const src = sim.entityAt(this.x - DX[this.dir], this.y - DY[this.dir]);
+      if (this.spec.filter && !this.filter) {
+        this.status = 'no-recipe';
+        return;
+      }
+      const [px, py] = this.pickupTile();
+      const src = sim.entityAt(px, py);
       const dst = sim.entityAt(fx, fy);
-      if (!src || !dst || src === dst) {
+      if (!src || !dst || src === dst || src === this || dst === this) {
         this.status = 'idle';
         return;
       }
-      const item = src.takeOutput((i) => dst.canAccept(i, this));
+      const item = src.takeOutput((i) => this.wants(i) && dst.canAccept(i, this));
       if (!item) {
         this.status = 'idle';
         return;
       }
       this.held = item;
+      this.heldCount = 1;
+      // Stack inserters grab more of the same item in one swing.
+      while (this.heldCount < this.spec.stack && src.takeOutput((i) => i === item)) this.heldCount++;
       this.phase = 1;
       this.timer = this.swingTicks;
       this.status = 'working';
@@ -541,8 +640,10 @@ export class Inserter extends Entity {
         return;
       }
       const dst = sim.entityAt(fx, fy);
-      if (dst && this.held && dst.insert(this.held, this)) {
+      while (dst && this.held && this.heldCount > 0 && dst.insert(this.held, this)) this.heldCount--;
+      if (this.heldCount <= 0) {
         this.held = null;
+        this.heldCount = 0;
         this.phase = 2;
         this.timer = this.swingTicks;
         this.status = 'working';
@@ -558,14 +659,16 @@ export class Inserter extends Entity {
 
   override contents() {
     const bag: Record<string, number> = {};
-    addTo(bag, this.held, 1);
+    addTo(bag, this.held, this.heldCount || 1);
     return bag;
   }
   override serialize() {
-    return { ...super.serialize(), held: this.held, phase: this.phase, timer: this.timer };
+    return { ...super.serialize(), held: this.held, heldCount: this.heldCount, filter: this.filter, phase: this.phase, timer: this.timer };
   }
   override load(d: Record<string, any>) {
     this.held = d.held ?? null;
+    this.heldCount = d.heldCount ?? (this.held ? 1 : 0);
+    this.filter = d.filter ?? null;
     this.phase = d.phase ?? 0;
     this.timer = d.timer ?? 0;
   }
@@ -574,18 +677,33 @@ export class Inserter extends Entity {
 export class FastInserter extends Inserter {
   override readonly type: EntityType = 'fast-inserter';
 }
+export class LongInserter extends Inserter {
+  override readonly type: EntityType = 'long-inserter';
+}
+export class FilterInserter extends Inserter {
+  override readonly type: EntityType = 'filter-inserter';
+}
+export class StackInserter extends Inserter {
+  override readonly type: EntityType = 'stack-inserter';
+}
 
 // ---------------------------------------------------------------- Chests
 
 export class Chest extends Entity {
   readonly type: EntityType = 'chest';
   inv = new Inventory(BALANCE.chestSlots);
+  /** Max slots that may be filled by inserters/drills/the player (null = no limit). */
+  limit: number | null = null;
 
   override canAccept(item: string) {
-    return this.inv.canAdd(item, 1);
+    if (this.limit === null) return this.inv.canAdd(item, 1);
+    const stack = ITEMS[item]?.stack ?? 50;
+    const cur = this.inv.count(item);
+    const extra = Math.ceil((cur + 1) / stack) - Math.ceil(cur / stack);
+    return this.inv.usedSlots() + extra <= Math.min(this.limit, this.inv.slots);
   }
   override insert(item: string) {
-    return this.inv.add(item, 1) === 1;
+    return this.canAccept(item) && this.inv.add(item, 1) === 1;
   }
   override takeOutput(filter: (item: string) => boolean) {
     for (const [id] of this.inv.items) {
@@ -603,10 +721,11 @@ export class Chest extends Entity {
     return this.inv.toJSON();
   }
   override serialize() {
-    return { ...super.serialize(), inv: this.inv.toJSON() };
+    return { ...super.serialize(), inv: this.inv.toJSON(), limit: this.limit };
   }
   override load(d: Record<string, any>) {
     this.inv.load(d.inv);
+    this.limit = typeof d.limit === 'number' ? d.limit : null;
   }
 }
 
@@ -780,12 +899,21 @@ export class Pumpjack extends MiningDrill {
 // ---------------------------------------------------------------- Furnace
 
 export class Furnace extends Entity {
-  readonly type = 'furnace';
+  readonly type: EntityType = 'furnace';
   burner = new Burner();
   input: Slot = { item: null, count: 0 };
   output: Slot = { item: null, count: 0 };
   progress = 0;
   active: string | null = null; // recipe id in progress
+
+  get spec() {
+    return FURNACE_SPECS[this.type];
+  }
+
+  /** Electric furnaces have no fuel slot. */
+  get usesFuel(): boolean {
+    return !this.spec.electric;
+  }
 
   private smeltable(item: string): boolean {
     const r = SMELT_BY_INPUT[item];
@@ -796,7 +924,7 @@ export class Furnace extends Entity {
     if (this.smeltable(item)) {
       return (this.input.item === null || this.input.item === item) && this.input.count < stackOf(item);
     }
-    return this.burner.canAccept(item);
+    return this.usesFuel && this.burner.canAccept(item);
   }
 
   override insert(item: string) {
@@ -834,13 +962,19 @@ export class Furnace extends Entity {
       this.active = r.id;
       this.progress = 0;
     }
-    if (!this.burner.burn(BALANCE.furnacePower)) {
-      this.status = 'no-fuel';
-      return;
+    let s = 1;
+    if (this.usesFuel) {
+      if (!this.burner.burn(this.spec.power)) {
+        this.status = 'no-fuel';
+        return;
+      }
+    } else {
+      s = this.drawPower(this.spec.power);
+      if (s <= 0) return;
     }
     this.status = 'working';
     const r = RECIPES[this.active];
-    this.progress += BALANCE.furnaceSpeed / (TPS * r.time);
+    this.progress += (this.spec.speed * s) / (TPS * r.time);
     if (this.progress >= 1) {
       const [outId, outN] = Object.entries(r.out)[0];
       this.output.item = outId;
@@ -890,33 +1024,13 @@ export class Assembler extends Entity {
 
   /** Recipe category this machine can run. */
   get category(): Recipe['category'] {
-    if (this.type === 'refinery') return 'refine';
-    if (this.type === 'chemical-plant') return 'chem';
-    return 'craft';
+    return ASSEMBLER_SPECS[this.type].category;
   }
   get speed(): number {
-    switch (this.type) {
-      case 'assembler-2':
-        return BALANCE.assembler2Speed;
-      case 'refinery':
-        return BALANCE.refinerySpeed;
-      case 'chemical-plant':
-        return BALANCE.chemPlantSpeed;
-      default:
-        return BALANCE.assemblerSpeed;
-    }
+    return ASSEMBLER_SPECS[this.type].speed;
   }
   get power(): number {
-    switch (this.type) {
-      case 'assembler-2':
-        return BALANCE.assembler2Power;
-      case 'refinery':
-        return BALANCE.refineryPower;
-      case 'chemical-plant':
-        return BALANCE.chemPlantPower;
-      default:
-        return BALANCE.assemblerPower;
-    }
+    return ASSEMBLER_SPECS[this.type].power;
   }
 
   /** Change recipe. Returns the items that were inside (to be refunded). */
@@ -1012,6 +1126,18 @@ export class Assembler extends Entity {
 
 export class Assembler2 extends Assembler {
   override readonly type: EntityType = 'assembler-2';
+}
+
+export class Assembler3 extends Assembler {
+  override readonly type: EntityType = 'assembler-3';
+}
+
+export class SteelFurnace extends Furnace {
+  override readonly type: EntityType = 'steel-furnace';
+}
+
+export class ElectricFurnace extends Furnace {
+  override readonly type: EntityType = 'electric-furnace';
 }
 
 export class Refinery extends Assembler {
@@ -1227,17 +1353,27 @@ export class Lab extends Entity {
 
 const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Dir) => Entity> = {
   belt: Belt,
+  'fast-belt': FastBelt,
+  'express-belt': ExpressBelt,
   splitter: Splitter,
   underground: Underground,
+  'fast-underground': FastUnderground,
+  'express-underground': ExpressUnderground,
   inserter: Inserter,
   'fast-inserter': FastInserter,
+  'long-inserter': LongInserter,
+  'filter-inserter': FilterInserter,
+  'stack-inserter': StackInserter,
   chest: Chest,
   'steel-chest': SteelChest,
   'burner-drill': BurnerDrill,
   'electric-drill': ElectricDrill,
   furnace: Furnace,
+  'steel-furnace': SteelFurnace,
+  'electric-furnace': ElectricFurnace,
   assembler: Assembler,
   'assembler-2': Assembler2,
+  'assembler-3': Assembler3,
   generator: Generator,
   pole: Pole,
   lab: Lab,

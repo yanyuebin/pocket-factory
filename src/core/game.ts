@@ -1,8 +1,8 @@
-import { BALANCE, canMineCode, DEFAULT_RECIPES, DX, DY, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, OIL_CODE, RECIPES, TECHS, TPS } from './data';
+import { BALANCE, BELT_TYPES, canMineCode, DEFAULT_RECIPES, DX, DY, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, OIL_CODE, RECIPES, TECHS, TPS } from './data';
 import type { Dir, EntityType, Goal, Tech } from './data';
 import { makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
-import { Assembler, BurnerDrill, createEntity, Entity, Furnace, Generator, RocketSilo, Splitter, Underground } from './entities';
+import { Assembler, Belt, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, RocketSilo, Splitter, Underground } from './entities';
 import type { Sim, Slot } from './entities';
 import { Inventory } from './inventory';
 import { PowerSystem } from './power';
@@ -260,9 +260,9 @@ export class Game implements Sim {
    */
   private pairUnderground(u: Underground, mode?: 'in' | 'out') {
     const find = (d: number, want: 'in' | 'out'): Underground | null => {
-      for (let k = 1; k <= BALANCE.undergroundRange; k++) {
+      for (let k = 1; k <= u.range; k++) {
         const e = this.entityAt(u.x + DX[d] * k, u.y + DY[d] * k);
-        if (e instanceof Underground && e.dir === u.dir && e.mode === want && e.partner === null) return e;
+        if (e instanceof Underground && e.type === u.type && e.dir === u.dir && e.mode === want && e.partner === null) return e;
       }
       return null;
     };
@@ -338,8 +338,25 @@ export class Game implements Sim {
     this.topology++;
   }
 
-  setFilter(e: Splitter, item: string | null) {
+  setFilter(e: Splitter | Inserter, item: string | null) {
     e.filter = item && ITEMS[item] ? item : null;
+  }
+
+  /** Swap a belt for another belt tier in place, keeping its direction and items. */
+  replaceBelt(e: Belt, type: EntityType): boolean {
+    if (!BELT_TYPES.has(type) || e.type === type || this.player.count(type) < 1) return false;
+    this.player.remove(type, 1);
+    this.entities.delete(e.id);
+    e.sim = null;
+    const n = createEntity(type, this.nextId++, e.x, e.y, e.dir) as Belt;
+    n.items = e.items;
+    this.addEntity(n);
+    this.giveToPlayer({ [e.type]: 1 });
+    return true;
+  }
+
+  setChestLimit(e: Chest, limit: number | null) {
+    e.limit = limit === null ? null : Math.max(0, Math.min(e.inv.slots, Math.round(limit)));
   }
 
   // ------------------------------------------------------------ ghosts & blueprints
@@ -390,7 +407,8 @@ export class Game implements Sim {
         return;
       }
       if (e instanceof Assembler && gh.recipe && this.isUnlocked(gh.recipe)) e.setRecipe(gh.recipe);
-      if (e instanceof Splitter && gh.filter) this.setFilter(e, gh.filter);
+      if ((e instanceof Splitter || e instanceof Inserter) && gh.filter) this.setFilter(e, gh.filter);
+      if (e instanceof Chest && gh.limit !== undefined && gh.limit !== null) this.setChestLimit(e, gh.limit);
       return;
     }
   }

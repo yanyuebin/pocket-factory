@@ -1,6 +1,6 @@
 import { ENTITIES } from './data';
 import type { Dir, EntityType } from './data';
-import { Assembler, Entity, Splitter, Underground } from './entities';
+import { Assembler, Chest, Entity, Inserter, Splitter, Underground } from './entities';
 
 /** One entity inside a blueprint (relative coords) or a ghost (absolute coords). */
 export interface BpEntity {
@@ -11,6 +11,7 @@ export interface BpEntity {
   mode?: 'in' | 'out';
   recipe?: string | null;
   filter?: string | null;
+  limit?: number | null;
 }
 
 export interface Blueprint {
@@ -25,7 +26,8 @@ export function captureEntity(e: Entity): BpEntity {
   const b: BpEntity = { type: e.type, x: e.x, y: e.y, dir: e.dir };
   if (e instanceof Underground) b.mode = e.mode;
   if (e instanceof Assembler && e.recipe) b.recipe = e.recipe;
-  if (e instanceof Splitter && e.filter) b.filter = e.filter;
+  if ((e instanceof Splitter || e instanceof Inserter) && e.filter) b.filter = e.filter;
+  if (e instanceof Chest && e.limit !== null) b.limit = e.limit;
   return b;
 }
 

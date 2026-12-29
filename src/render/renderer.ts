@@ -1,4 +1,4 @@
-import { BALANCE, DX, DY, ENTITIES, ITEMS, OIL_CODE, RECIPES, RESOURCE_COLORS } from '../core/data';
+import { BALANCE, BELT_TIERS, DX, DY, ENTITIES, ITEMS, OIL_CODE, RECIPES, RESOURCE_COLORS } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
 import type { Blueprint } from '../core/blueprint';
 import { Assembler, Belt, BurnerDrill, Entity, Furnace, Generator, Inserter, Lab, MiningDrill, RocketSilo, Splitter, Underground } from '../core/entities';
@@ -331,20 +331,22 @@ export class Renderer {
       this.drawCurve(b, tick);
       return;
     }
-    this.drawBeltBody(b.x, b.y, b.dir, tick);
+    this.drawBeltBody(b.x, b.y, b.dir, tick, b.tier);
   }
 
-  private drawBeltBody(x: number, y: number, dir: number, tick: number) {
+  private drawBeltBody(x: number, y: number, dir: number, tick: number, tier = 'belt') {
     const ctx = this.ctx;
+    const t = BELT_TIERS[tier];
     ctx.save();
     ctx.translate(x + 0.5, y + 0.5);
     ctx.rotate((dir * Math.PI) / 2);
     // Local frame: belt moves toward -y.
-    ctx.fillStyle = '#d4ad2e';
+    ctx.fillStyle = t.color;
     ctx.fillRect(-0.45, -0.5, 0.08, 1);
     ctx.fillRect(0.37, -0.5, 0.08, 1);
-    const offset = ((tick * 1.875) / 60) % 0.5;
-    ctx.strokeStyle = 'rgba(230,193,58,0.55)';
+    const offset = ((tick * t.speed) / 60) % 0.5;
+    ctx.strokeStyle = t.color;
+    ctx.globalAlpha = 0.55;
     ctx.lineWidth = 0.06;
     ctx.beginPath();
     for (let k = -1; k < 2; k++) {
@@ -360,6 +362,7 @@ export class Renderer {
 
   private drawCurve(b: Belt, tick: number) {
     const ctx = this.ctx;
+    const t = BELT_TIERS[b.tier];
     const side = b.curve!;
     // Pivot = tile corner shared by the entry side and the exit side.
     const kx = b.x + 0.5 + (DX[side] + DX[b.dir]) * 0.5;
@@ -370,22 +373,23 @@ export class Renderer {
     while (delta > Math.PI) delta -= 2 * Math.PI;
     while (delta < -Math.PI) delta += 2 * Math.PI;
     const ccw = delta < 0;
-    ctx.strokeStyle = '#d4ad2e';
+    ctx.strokeStyle = t.color;
     ctx.lineWidth = 0.08;
     for (const r of [0.09, 0.91]) {
       ctx.beginPath();
       ctx.arc(kx, ky, r, a0, a1, ccw);
       ctx.stroke();
     }
-    ctx.strokeStyle = 'rgba(230,193,58,0.55)';
+    ctx.globalAlpha = 0.55;
     ctx.lineWidth = 0.06;
     ctx.setLineDash([0.12, 0.13]);
-    ctx.lineDashOffset = -((tick * 1.875) / 60) % 0.25;
+    ctx.lineDashOffset = -((tick * t.speed) / 60) % 0.25;
     ctx.beginPath();
     ctx.arc(kx, ky, 0.5, a0, a1, ccw);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.lineDashOffset = 0;
+    ctx.globalAlpha = 1;
   }
 
   private drawBeltItems(b: Belt) {
@@ -414,7 +418,7 @@ export class Renderer {
     const ctx = this.ctx;
     ctx.fillStyle = '#3a3a3e';
     ctx.fillRect(e.x + 0.05, e.y + 0.05, 0.9, 0.9);
-    this.drawBeltBody(e.x, e.y, e.dir, tick);
+    this.drawBeltBody(e.x, e.y, e.dir, tick, e.tier);
     // Hood over the half that leads underground.
     const hoodDir = e.mode === 'in' ? e.dir : (e.dir + 2) % 4;
     ctx.save();
@@ -534,11 +538,11 @@ export class Renderer {
     const back = (e.dir + 2) % 4;
     const bx = DX[back];
     const by = DY[back];
-    const len = 0.7;
+    const len = e.spec.reach > 1 ? 1.7 : 0.7;
     const ex = cx + (bx * Math.cos(angle) + -by * Math.sin(angle)) * len;
     const ey = cy + (by * Math.cos(angle) + bx * Math.sin(angle)) * len;
-    ctx.strokeStyle = e.type === 'fast-inserter' ? '#3a8ee0' : '#e0a030';
-    ctx.lineWidth = 0.12;
+    ctx.strokeStyle = ITEMS[e.type]?.color ?? '#e0a030';
+    ctx.lineWidth = e.spec.stack > 1 ? 0.18 : 0.12;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(cx, cy);
@@ -548,7 +552,8 @@ export class Renderer {
     ctx.beginPath();
     ctx.arc(cx, cy, 0.12, 0, Math.PI * 2);
     ctx.fill();
-    if (e.held) this.drawItem(e.held, ex, ey, 0.14);
+    if (e.held) this.drawItem(e.held, ex, ey, e.heldCount > 1 ? 0.18 : 0.14);
+    if (e.filter) this.drawItem(e.filter, e.x + 0.22, e.y + 0.22, 0.09);
     // Direction marker
     ctx.fillStyle = 'rgba(255,255,255,0.5)';
     ctx.beginPath();
@@ -599,20 +604,27 @@ export class Renderer {
         if (d instanceof BurnerDrill && d.burner.energy > 0 && working) this.flame(e.x + 0.35, e.y + 1.6, tick);
         break;
       }
-      case 'furnace': {
+      case 'furnace':
+      case 'steel-furnace':
+      case 'electric-furnace': {
         const f = e as Furnace;
-        this.box(e.x, e.y, s, '#6e5f4d', '#8a7862');
-        ctx.fillStyle = working ? `rgba(255,${120 + 40 * Math.sin(tick * 0.2)},30,0.95)` : '#2a241d';
-        ctx.fillRect(e.x + 0.6, e.y + 0.9, 0.8, 0.6);
-        if (f.output.item) this.drawItem(f.output.item, e.x + 1, e.y + 0.5, 0.18);
+        if (e.type === 'steel-furnace') this.box(e.x, e.y, s, '#4a4e58', '#6a6e78');
+        else if (e.type === 'electric-furnace') this.box(e.x, e.y, s, '#4a3a6a', '#6a5a98');
+        else this.box(e.x, e.y, s, '#6e5f4d', '#8a7862');
+        const glow = e.type === 'electric-furnace' ? `rgba(120,${170 + 40 * Math.sin(tick * 0.2)},255,0.95)` : `rgba(255,${120 + 40 * Math.sin(tick * 0.2)},30,0.95)`;
+        ctx.fillStyle = working ? glow : '#2a241d';
+        ctx.fillRect(e.x + s * 0.3, e.y + s * 0.45, s * 0.4, s * 0.3);
+        if (f.output.item) this.drawItem(f.output.item, e.x + s / 2, e.y + s * 0.25, 0.18);
         break;
       }
       case 'assembler':
       case 'assembler-2':
+      case 'assembler-3':
       case 'refinery':
       case 'chemical-plant': {
         const a = e as Assembler;
         if (e.type === 'assembler-2') this.box(e.x, e.y, s, '#3d6e6a', '#56968f');
+        else if (e.type === 'assembler-3') this.box(e.x, e.y, s, '#5a6a2a', '#7a8a3a');
         else if (e.type === 'refinery') this.box(e.x, e.y, s, '#5e4a36', '#8a6c4e');
         else if (e.type === 'chemical-plant') this.box(e.x, e.y, s, '#355e4a', '#4f8a6a');
         else this.box(e.x, e.y, s, '#4a5f7c', '#6683a8');

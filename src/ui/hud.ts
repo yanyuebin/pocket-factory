@@ -1,4 +1,4 @@
-import { BALANCE, BUILD_ORDER, CRAFT_RECIPES, ENTITIES, GOALS, ITEMS, RECIPES, ROCKET_PART, SCIENCE_PACKS, TECHS } from '../core/data';
+import { BALANCE, BELT_TYPES, BUILD_ORDER, CRAFT_RECIPES, ENTITIES, GOALS, INSERTER_TYPES, ITEMS, RECIPES, ROCKET_PART, SCIENCE_PACKS, TECHS } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
 import { bpCost, rotateBlueprint } from '../core/blueprint';
 import type { Blueprint } from '../core/blueprint';
@@ -31,7 +31,7 @@ export type Tool =
 type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research' | 'blueprints';
 
 /** 1x1 buildings that can be laid continuously by dragging. */
-const DRAG_TYPES = new Set<EntityType>(['belt', 'inserter', 'fast-inserter']);
+const DRAG_TYPES = new Set<EntityType>([...BELT_TYPES, ...INSERTER_TYPES]);
 /** Items offered as splitter filters. */
 const FILTER_ITEMS = [
   'coal', 'stone', 'iron-ore', 'copper-ore', 'iron-plate', 'copper-plate', 'steel-plate', 'iron-gear', 'copper-cable', 'circuit',
@@ -48,9 +48,19 @@ const DIR_NAMES = ['↑', '→', '↓', '←'];
 
 const TOOL_LABEL: Record<EntityType, string> = {
   belt: '传送带',
+  'fast-belt': '高速带',
+  'express-belt': '极速带',
   splitter: '分流器',
   underground: '地下带',
+  'fast-underground': '高速地下',
+  'express-underground': '极速地下',
   inserter: '机械臂',
+  'long-inserter': '长臂',
+  'filter-inserter': '过滤臂',
+  'stack-inserter': '堆叠臂',
+  'steel-furnace': '钢炉',
+  'electric-furnace': '电炉',
+  'assembler-3': '组装机3',
   'fast-inserter': '快速臂',
   'burner-drill': '燃料钻',
   'electric-drill': '电钻',
@@ -324,7 +334,7 @@ export class Hud {
       return;
     }
     if (t.kind !== 'build') return;
-    if (t.type === 'belt' && moveDir !== null) {
+    if (BELT_TYPES.has(t.type) && moveDir !== null) {
       this.dir = moveDir;
       // Turn the previous belt so the line connects around corners.
       const prev = this.dragLast && g.entityAt(this.dragLast[0], this.dragLast[1]);
@@ -332,7 +342,12 @@ export class Hud {
     }
     const existing = g.entityAt(tx, ty);
     if (existing) {
-      if (existing.type === t.type && t.type === 'belt') g.rotate(existing, this.dir);
+      if (existing instanceof Belt && BELT_TYPES.has(t.type)) {
+        // Dragging over a belt of another tier upgrades/downgrades it in place (fast replace).
+        if (existing.type !== t.type) g.replaceBelt(existing, t.type);
+        const now = g.entityAt(tx, ty);
+        if (now) g.rotate(now, this.dir);
+      }
       return;
     }
     const res = g.place(t.type, tx, ty, this.dir);
@@ -367,6 +382,10 @@ export class Hud {
       if (e && e.type === t.type && ENTITIES[t.type].rotatable && !(e instanceof Underground)) {
         g.rotate(e);
         this.dir = e.dir;
+        return;
+      }
+      if (e instanceof Belt && BELT_TYPES.has(t.type)) {
+        if (!g.replaceBelt(e, t.type)) this.toast(`背包里没有${ITEMS[t.type].name}`);
         return;
       }
       if (e) {
@@ -544,7 +563,13 @@ export class Hud {
         break;
       }
       case 'filter':
-        if (e instanceof Splitter) g.setFilter(e, data.item && data.item !== e.filter ? data.item : null);
+        if (e instanceof Splitter || e instanceof Inserter) g.setFilter(e, data.item && data.item !== e.filter ? data.item : null);
+        break;
+      case 'limit':
+        if (e instanceof Chest) {
+          if (data.n === 'off') g.setChestLimit(e, null);
+          else g.setChestLimit(e, (e.limit ?? e.inv.slots) + Number(data.n));
+        }
         break;
       case 'launch':
         if (e instanceof RocketSilo) g.launchRocket(e);
@@ -812,13 +837,16 @@ export class Hud {
       `<button class="slot big" ${act ? `data-act="${act}"` : 'disabled'} ${extra}>${id ? icon(id) : '<span class="ico empty"></span>'}<b>${id ? fmt(n) : ''}</b><small>${label}</small></button>`;
 
     if (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator) {
-      body += `<div class="slots">${slot('燃料', e.burner.item, e.burner.count, 'take-slot', 'data-slot="fuel"')}`;
+      const fuel = !(e instanceof Furnace) || e.usesFuel;
+      body += '<div class="slots">';
+      if (fuel) body += slot('燃料', e.burner.item, e.burner.count, 'take-slot', 'data-slot="fuel"');
       if (e instanceof Furnace) {
         body += slot('原料', e.input.item, e.input.count, 'take-slot', 'data-slot="input"');
         body += slot('产物', e.output.item, e.output.count, 'take');
       }
-      body += `</div><div class="label">燃烧</div><div class="bar fuel" data-bar="fuel"><i></i></div>`;
-      if (!(e instanceof Generator)) body += `<div class="label">进度</div><div class="bar" data-bar="ent"><i></i></div>`;
+      body += '</div>';
+      if (fuel) body += `<div class="label">燃烧</div><div class="bar fuel" data-bar="fuel"><i></i></div>`;
+      if (!(e instanceof Generator)) body += `<div class="label">进度${e instanceof Furnace ? ` · 速度 ${e.spec.speed}` : ''}</div><div class="bar" data-bar="ent"><i></i></div>`;
       else body += `<div class="dim">当前输出 ${watts(e.output)} / 最大 ${watts(BALANCE.generatorPower)}</div>`;
     } else if (e instanceof MiningDrill) {
       body += `<div class="label">进度</div><div class="bar" data-bar="ent"><i></i></div>`;
@@ -864,27 +892,30 @@ export class Hud {
     } else if (e instanceof Chest) {
       body += '<div class="slots">';
       for (const [id, n] of e.inv.entries()) body += slot(ITEMS[id].name, id, n, 'take', `data-item="${id}"`);
-      body += `</div><div class="dim">已用 ${e.inv.usedSlots()}/${e.inv.slots} 格 · 点击物品取出</div>`;
+      body += `</div><div class="dim">已用 ${e.inv.usedSlots()}/${e.inv.slots} 格 · 点击物品取出</div>
+        <div class="section">限位（机械臂最多放入的格数）</div>
+        <div class="row stepper"><button data-act="limit" data-n="-1">−</button>
+          <span>${e.limit === null ? '不限' : `${e.limit} 格`}</span>
+          <button data-act="limit" data-n="1">＋</button><button data-act="limit" data-n="off">不限</button></div>`;
     } else if (e instanceof Belt) {
       const lanes = [0, 1].map((l) => e.items.filter((i) => i.lane === l).length);
-      body += `<div class="dim">方向 ${DIR_NAMES[e.dir]}${e.curve !== null ? '（弯道）' : ''} · 左车道 ${lanes[0]} 个 / 右车道 ${lanes[1]} 个物品</div>
-        <div class="dim">机械臂会把物品放到远端车道；侧面汇入的物品进入近端车道。</div>`;
+      body += `<div class="dim">方向 ${DIR_NAMES[e.dir]}${e.curve !== null ? '（弯道）' : ''} · 速度 ${(e.speed * 60).toFixed(2)} 格/秒 · 左车道 ${lanes[0]} 个 / 右车道 ${lanes[1]} 个物品</div>
+        <div class="dim">机械臂会把物品放到远端车道；侧面汇入的物品进入近端车道。选中其它等级的传送带拖过去可直接升级。</div>`;
     } else if (e instanceof Splitter) {
       body += `<div class="dim">把输入的物品轮流分配到 前/左/右 三个方向的传送带。设置过滤后：过滤物品只往前，其它物品往左右。</div>
-        <div class="section">过滤物品</div><div class="slots">
-        <button class="slot ${e.filter ? '' : 'sel'}" data-act="filter" data-item=""><span class="ico empty"></span><small>无过滤</small></button>`;
-      for (const id of FILTER_ITEMS) {
-        body += `<button class="slot ${e.filter === id ? 'sel' : ''}" data-act="filter" data-item="${id}">${icon(id)}<small>${esc(ITEMS[id].name)}</small></button>`;
-      }
-      body += '</div>';
+        ${this.filterPicker(e.filter)}`;
     } else if (e instanceof Underground) {
       const p = e.partnerEntity(g);
       body += `<div class="dim">${e.mode === 'in' ? '入口' : '出口'} · 方向 ${DIR_NAMES[e.dir]} · ${
-        p ? `已连接（距离 ${Math.abs(p.x - e.x) + Math.abs(p.y - e.y)} 格）` : `未连接：在${e.mode === 'in' ? '前方' : '后方'} ${BALANCE.undergroundRange} 格内放置同方向的地下传送带`
+        p ? `已连接（距离 ${Math.abs(p.x - e.x) + Math.abs(p.y - e.y)} 格）` : `未连接：在${e.mode === 'in' ? '前方' : '后方'} ${e.range} 格内放置同等级、同方向的地下传送带`
       }</div>`;
       if (e.mode === 'in') body += `<div class="dim">隧道中有 ${e.items.length} 个物品</div>`;
     } else if (e instanceof Inserter) {
-      body += `<div class="dim">从背后抓取，放到 ${DIR_NAMES[e.dir]} 方向。${e.held ? `手上：${ITEMS[e.held].name}` : ''}</div>`;
+      const s = e.spec;
+      body += `<div class="dim">从背后${s.reach > 1 ? ' 2 格处' : ''}抓取，放到 ${DIR_NAMES[e.dir]} 方向${s.reach > 1 ? ' 2 格处' : ''}。每次最多 ${s.stack} 个。${
+        e.held ? `手上：${ITEMS[e.held].name}×${e.heldCount}` : ''
+      }</div>`;
+      if (s.filter) body += this.filterPicker(e.filter, false);
     } else if (e.type === 'pole') {
       body += `<div class="dim">为周围 5x5 范围内的设备供电，自动连接 ${BALANCE.poleReach} 格内的其它电线杆。</div>`;
     }
@@ -900,5 +931,15 @@ export class Hud {
       body += '</div>';
     }
     return `${this.head(def.name, st)}${body}${actions}`;
+  }
+
+  /** Item picker shared by splitters and filter inserters. */
+  private filterPicker(current: string | null, allowNone = true): string {
+    let html = `<div class="section">过滤物品${allowNone ? '' : '（必须选择，否则不工作）'}</div><div class="slots">`;
+    html += `<button class="slot ${current ? '' : 'sel'}" data-act="filter" data-item=""><span class="ico empty"></span><small>${allowNone ? '无过滤' : '未设置'}</small></button>`;
+    for (const id of FILTER_ITEMS) {
+      html += `<button class="slot ${current === id ? 'sel' : ''}" data-act="filter" data-item="${id}">${icon(id)}<small>${esc(ITEMS[id].name)}</small></button>`;
+    }
+    return html + '</div>';
   }
 }
