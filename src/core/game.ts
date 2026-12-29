@@ -17,6 +17,7 @@ import {
   OIL_CODE,
   OBSTACLE_SECONDS,
   RADAR,
+  ROBOPORT,
   START_CHART_RADIUS,
   RECIPES,
   TECHS,
@@ -27,9 +28,10 @@ import {
 import type { Dir, EntityType, Goal, Tech } from './data';
 import { decodeBlueprint, makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
-import { Assembler, Beacon, Boiler, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, restoreEntity, RocketSilo, Splitter, Underground } from './entities';
+import { Assembler, Beacon, Boiler, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, LogisticChest, restoreEntity, Roboport, RocketSilo, Splitter, Underground } from './entities';
 import type { Sim, Slot, Status } from './entities';
 import { Inventory } from './inventory';
+import { LogisticSystem } from './logistics';
 import { PowerSystem } from './power';
 import { ProductionStats } from './stats';
 import { chunkKey, chunkOf, OBSTACLE_LOOT, Terrain, World } from './world';
@@ -143,6 +145,7 @@ export class Game implements Sim {
   /** Messages for the UI (toasts). Drained by the HUD. */
   events: string[] = [];
   readonly power = new PowerSystem();
+  readonly logistics: LogisticSystem = new LogisticSystem(this);
   readonly unlocked = new Set<string>(DEFAULT_RECIPES);
   readonly researched = new Set<string>();
   /** Completed units per tech (kept when switching research). */
@@ -897,7 +900,7 @@ export class Game implements Sim {
   }
 
   /** Does a planned building overlap a cliff (so the drone needs an explosive first)? */
-  private ghostOnCliff(gh: BpEntity): boolean {
+  ghostOnCliff(gh: BpEntity): boolean {
     const size = ENTITIES[gh.type].size;
     for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) if (this.world.obstacle(gh.x + dx, gh.y + dy) === Terrain.Cliff) return true;
     return false;
@@ -935,31 +938,40 @@ export class Game implements Sim {
   /** Build the first ghost we have the item for. Returns whether the drone did anything. */
   private buildGhosts(): boolean {
     for (const gh of this.ghosts) {
-      if (this.player.count(gh.type) < 1) continue;
-      // The drone clears trees/rocks (and blasts cliffs if it has explosives) in the way first.
-      const size = ENTITIES[gh.type].size;
-      let blocked = false;
-      for (let dy = 0; dy < size; dy++) {
-        for (let dx = 0; dx < size; dx++) {
-          this.clearObstacle(gh.x + dx, gh.y + dy);
-          if (this.world.obstacle(gh.x + dx, gh.y + dy) !== null) blocked = true;
-        }
-      }
-      if (blocked) continue;
-      this.removeGhost(gh);
-      const e = this.place(gh.type, gh.x, gh.y, gh.dir, true, gh.mode);
-      if (typeof e === 'string') {
-        this.events.push(`无法建造${ITEMS[gh.type].name}：${e}`);
-        return true;
-      }
-      if (e instanceof Assembler && gh.recipe && this.isUnlocked(gh.recipe)) e.setRecipe(gh.recipe);
-      if ((e instanceof Splitter || e instanceof Inserter) && gh.filter) this.setFilter(e, gh.filter);
-      if (e instanceof Chest && gh.limit !== undefined && gh.limit !== null) this.setChestLimit(e, gh.limit);
-      // Modules the backpack can't supply yet are skipped; the building works without them.
-      for (const m of gh.modules ?? []) if (this.player.count(m) > 0) this.insertModule(e, m);
+      if (this.player.count(gh.type) < 1 || this.logistics.isGhostAssigned(gh)) continue;
+      const e = this.constructGhost(gh, true);
+      if (e === null) continue;
+      if (typeof e === 'string') this.events.push(`无法建造${ITEMS[gh.type].name}：${e}`);
       return true;
     }
     return false;
+  }
+
+  /**
+   * Build a ghost now (by the drone from the backpack, or by a construction robot carrying the item).
+   * Clears trees/rocks in the way (and blasts cliffs if explosives are available).
+   * Returns the entity, an error (the ghost is dropped), or null when still blocked by an obstacle.
+   */
+  constructGhost(gh: BpEntity, useItem: boolean): Entity | string | null {
+    const size = ENTITIES[gh.type].size;
+    let blocked = false;
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        this.clearObstacle(gh.x + dx, gh.y + dy);
+        if (this.world.obstacle(gh.x + dx, gh.y + dy) !== null) blocked = true;
+      }
+    }
+    if (blocked) return null;
+    this.removeGhost(gh);
+    const e = this.place(gh.type, gh.x, gh.y, gh.dir, useItem, gh.mode);
+    if (typeof e === 'string') return e;
+    if (e instanceof Assembler && gh.recipe && this.isUnlocked(gh.recipe)) e.setRecipe(gh.recipe);
+    if ((e instanceof Splitter || e instanceof Inserter) && gh.filter) this.setFilter(e, gh.filter);
+    if (e instanceof Chest && gh.limit !== undefined && gh.limit !== null) this.setChestLimit(e, gh.limit);
+    if (e instanceof LogisticChest && gh.requests) e.requests = gh.requests.map((r) => ({ ...r }));
+    // Modules the backpack can't supply yet are skipped; the building works without them.
+    for (const m of gh.modules ?? []) if (this.player.count(m) > 0) this.insertModule(e, m);
+    return e;
   }
 
   /** Copy every entity overlapping the rectangle into a new blueprint. */
@@ -1146,6 +1158,29 @@ export class Game implements Sim {
     return true;
   }
 
+  // ------------------------------------------------------------ robots
+
+  /** Move parked robots of one kind from a roboport into the backpack (as many as fit). */
+  takeRobots(r: Roboport, kind: 'logistic' | 'construction'): number {
+    const item = kind === 'logistic' ? 'logistic-robot' : 'construction-robot';
+    const n = Math.min(r[kind], this.player.space(item));
+    if (n <= 0) return 0;
+    r[kind] -= n;
+    this.player.add(item, n);
+    return n;
+  }
+
+  /** Set (or with `count` ≤ 0, remove) a requester chest request for `item`. */
+  setRequest(c: LogisticChest, item: string, count: number) {
+    if (!ITEMS[item]) return;
+    const i = c.requests.findIndex((r) => r.item === item);
+    const n = Math.min(Math.round(count), c.inv.slots * (ITEMS[item].stack ?? 50));
+    if (n <= 0) {
+      if (i >= 0) c.requests.splice(i, 1);
+    } else if (i >= 0) c.requests[i].count = n;
+    else if (c.requests.length < ROBOPORT.maxRequests) c.requests.push({ item, count: n });
+  }
+
   // ------------------------------------------------------------ modules
 
   /** Move one module from the backpack into a machine's free module slot. */
@@ -1179,6 +1214,11 @@ export class Game implements Sim {
     this.power.tick(this.daylight());
     this.stats.tick();
     if ((this.ghosts.length || this.upgrades.size) && this.tick % BALANCE.ghostBuildTicks === 0) this.runDrone();
+    // Robot work is not a player gesture: keep it out of any open undo step.
+    const rec = this.recording;
+    this.recording = null;
+    this.logistics.tick();
+    this.recording = rec;
     this.updateCrafting();
     this.updateManualMining();
   }

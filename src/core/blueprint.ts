@@ -1,6 +1,6 @@
-import { ENTITIES, MODULE_SLOTS, MODULES } from './data';
+import { ENTITIES, ITEMS, MODULE_SLOTS, MODULES } from './data';
 import type { Dir, EntityType } from './data';
-import { Assembler, Chest, Entity, Inserter, Splitter, Underground } from './entities';
+import { Assembler, Chest, Entity, Inserter, LogisticChest, Splitter, Underground } from './entities';
 
 /** One entity inside a blueprint (relative coords) or a ghost (absolute coords). */
 export interface BpEntity {
@@ -13,6 +13,7 @@ export interface BpEntity {
   filter?: string | null;
   limit?: number | null;
   modules?: string[];
+  requests?: { item: string; count: number }[];
 }
 
 export interface Blueprint {
@@ -29,6 +30,7 @@ export function captureEntity(e: Entity): BpEntity {
   if (e instanceof Assembler && e.recipe) b.recipe = e.recipe;
   if ((e instanceof Splitter || e instanceof Inserter) && e.filter) b.filter = e.filter;
   if (e instanceof Chest && e.limit !== null) b.limit = e.limit;
+  if (e instanceof LogisticChest && e.requests.length) b.requests = e.requests.map((r) => ({ ...r }));
   if (e.modules.length) b.modules = [...e.modules];
   return b;
 }
@@ -120,6 +122,12 @@ export function decodeBlueprint(text: string, id: number): Blueprint | null {
     if (typeof e.recipe === 'string') b.recipe = e.recipe;
     if (typeof e.filter === 'string') b.filter = e.filter;
     if (typeof e.limit === 'number') b.limit = e.limit;
+    if (Array.isArray(e.requests)) {
+      const reqs = (e.requests as { item?: unknown; count?: unknown }[])
+        .filter((r) => typeof r.item === 'string' && ITEMS[r.item] && typeof r.count === 'number' && r.count > 0)
+        .map((r) => ({ item: r.item as string, count: Math.round(r.count as number) }));
+      if (reqs.length) b.requests = reqs;
+    }
     if (Array.isArray(e.modules)) {
       const mods = (e.modules as unknown[]).filter((m): m is string => typeof m === 'string' && !!MODULES[m]).slice(0, MODULE_SLOTS[type] ?? 0);
       if (mods.length) b.modules = mods;

@@ -14,6 +14,7 @@ import {
   BEACON,
   POLE_SPECS,
   RADAR,
+  ROBOPORT,
   productivityAllowed,
   RECIPES,
   ROCKET_PART,
@@ -45,6 +46,8 @@ import {
   Boiler,
   OffshorePump,
   Radar,
+  Roboport,
+  LogisticChest,
   SteamEngine,
   STATUS_TEXT,
 } from '../core/entities';
@@ -152,6 +155,18 @@ const TOOL_LABEL: Record<EntityType, string> = {
   boiler: '锅炉',
   'steam-engine': '蒸汽机',
   radar: '雷达',
+  roboport: '指令平台',
+  'passive-provider-chest': '被动供货',
+  'active-provider-chest': '主动供货',
+  'storage-chest': '仓储箱',
+  'requester-chest': '请求箱',
+};
+
+const ROLE_TEXT: Record<string, string> = {
+  passive: '被动供货箱：机器人会从这里取货，送给请求箱或建设用。',
+  active: '主动供货箱：放进来的物品会被机器人主动搬到仓储箱。',
+  storage: '仓储箱：存放主动供货箱、拆除或多余的物品；也会被当作货源。',
+  requester: '请求箱：设置需要的物品和数量，机器人会从供货箱/仓储箱补货。',
 };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -198,6 +213,8 @@ export class Hud {
   private lastAlertScan = 0;
   private dragLast: [number, number] | null = null;
   private upgradeMode: UpgradeMode = localStorage.getItem('pf-upgrade-mode') === 'max' ? 'max' : 'next';
+  /** Requester chest: item picker for a new request is open. */
+  private pickingRequest = false;
 
   constructor(
     private root: HTMLElement,
@@ -590,6 +607,7 @@ export class Hud {
     this.selected = e;
     this.overlay.selected = e;
     this.panel = 'entity';
+    this.pickingRequest = false;
     if (this.tool.kind !== 'hand') this.tool = { kind: 'hand' };
     this.refresh(true);
   }
@@ -848,6 +866,41 @@ export class Hud {
         break;
       case 'silo-auto':
         if (e instanceof RocketSilo) e.autoLaunch = !e.autoLaunch;
+        break;
+      case 'robots-take':
+        if (e instanceof Roboport) {
+          const n = g.takeRobots(e, data.kind === 'construction' ? 'construction' : 'logistic');
+          this.toast(n ? `取回 ${n} 个机器人` : '没有可取回的机器人或背包已满');
+        }
+        break;
+      case 'net-take': {
+        const net = e ? g.logistics.networkOf(e) : null;
+        if (net && data.item) {
+          const n = g.logistics.takeToPlayer(net, data.item);
+          this.toast(n ? `从物流网络取出 ${ITEMS[data.item].name} × ${n}` : '背包已满或网络里没有');
+        }
+        break;
+      }
+      case 'net-store': {
+        const net = e ? g.logistics.networkOf(e) : null;
+        if (net && data.item) {
+          const n = g.logistics.storeFromPlayer(net, data.item);
+          this.toast(n ? `存入物流网络 ${ITEMS[data.item].name} × ${n}` : '仓储箱已满');
+        }
+        break;
+      }
+      case 'req-add':
+        this.pickingRequest = true;
+        break;
+      case 'req-pick':
+        if (e instanceof LogisticChest && data.item) g.setRequest(e, data.item, ITEMS[data.item].stack);
+        this.pickingRequest = false;
+        break;
+      case 'req-set':
+        if (e instanceof LogisticChest && data.item) {
+          const cur = e.requests.find((r) => r.item === data.item)?.count ?? 0;
+          g.setRequest(e, data.item, data.n === 'del' ? 0 : Math.max(1, cur + Number(data.n)));
+        }
         break;
       case 'mod-insert': {
         const err = e && data.item ? g.insertModule(e, data.item) : null;
@@ -1187,6 +1240,7 @@ export class Hud {
         <li>♨️ 蒸汽发电：抽水机放在水边，锅炉紧挨抽水机，蒸汽机紧挨锅炉（可串联），再用电线杆接入电网。1 台锅炉供 2 台蒸汽机。</li>
         <li>📡 地图：只有探索过的区域能看到和建造。雷达通电后会持续探索周围，并慢慢扫描更远的地方；点 🗺 打开大地图，点一下就能跳过去。</li>
         <li>💥 悬崖：不能手动清除，研究“悬崖炸药”后，背包里有炸药时点悬崖或用 ⬚ 框选即可炸开。</li>
+        <li>🤖 机器人：机器人指令平台（放入机器人）覆盖范围内，物流机器人把供货箱/仓储箱的物品送到请求箱，建设机器人用网络物品建造蓝图虚影；点指令平台可从网络取货或存入背包物品。</li>
         <li>选中传送带/机械臂后，单指拖动可连续铺设，传送带会按拖动方向自动转弯。</li>
         <li>点击同类建筑可旋转；⟳ 设置放置方向。机械臂从背后抓取、放到箭头所指的前方。</li>
         <li>采矿机必须放在矿上，产物从黄色箭头一侧输出，可直接输出到熔炉或传送带。</li>
@@ -1247,6 +1301,57 @@ export class Hud {
       html += '<div class="dim">点击背包里的模块插入：</div><div class="slots">';
       for (const m of have) html += `<button class="slot" data-act="mod-insert" data-item="${m}">${icon(m)}<b>${g.player.count(m)}</b><small>${esc(ITEMS[m].name)}</small></button>`;
       html += '</div>';
+    }
+    return html;
+  }
+
+  /** Requester chest: up to 4 requested items with quick +/- steppers and an item picker. */
+  private renderRequests(c: LogisticChest): string {
+    let html = `<div class="section">请求（${c.requests.length}/${ROBOPORT.maxRequests}）</div>`;
+    for (const r of c.requests) {
+      html += `<div class="row stepper">${icon(r.item)}<span>${esc(ITEMS[r.item].name)} × ${r.count}</span>
+        <button data-act="req-set" data-item="${r.item}" data-n="${-ITEMS[r.item].stack}">−组</button>
+        <button data-act="req-set" data-item="${r.item}" data-n="-10">−10</button>
+        <button data-act="req-set" data-item="${r.item}" data-n="10">＋10</button>
+        <button data-act="req-set" data-item="${r.item}" data-n="${ITEMS[r.item].stack}">＋组</button>
+        <button data-act="req-set" data-item="${r.item}" data-n="del">✕</button></div>`;
+    }
+    if (c.requests.length < ROBOPORT.maxRequests) {
+      if (this.pickingRequest) {
+        html += '<div class="dim">选择要请求的物品（默认一组）：</div><div class="slots">';
+        for (const id of FILTER_ITEMS) {
+          if (c.requests.some((r) => r.item === id)) continue;
+          html += `<button class="slot" data-act="req-pick" data-item="${id}">${icon(id)}<small>${esc(ITEMS[id].name)}</small></button>`;
+        }
+        html += '</div>';
+      } else html += '<div class="row"><button class="wide" data-act="req-add">＋ 添加请求</button></div>';
+    }
+    return html;
+  }
+
+  /** Roboport: parked robots, the network's stock (tap to take into the backpack) and storing backpack items. */
+  private renderRoboport(g: Game, r: Roboport): string {
+    const n = g.logistics.networkOf(r)!;
+    const counts = g.logistics.robotCounts(n);
+    let html = `<div class="slots">
+      <button class="slot big" data-act="robots-take" data-kind="logistic">${icon('logistic-robot')}<b>${r.logistic}</b><small>物流机器人</small></button>
+      <button class="slot big" data-act="robots-take" data-kind="construction">${icon('construction-robot')}<b>${r.construction}</b><small>建设机器人</small></button></div>
+      <div class="dim">点机器人取回背包；从背包放入在下方。物流范围 ${2 * ROBOPORT.logistic}x${2 * ROBOPORT.logistic}，建设范围 ${2 * ROBOPORT.construction}x${2 * ROBOPORT.construction}。</div>
+      <div class="section">物流网络 #${n.id}</div>
+      <div class="dim">${n.roboports.length} 个指令平台 · ${n.chests.length} 个物流箱 · 空闲物流机器人 ${counts.logistic} · 空闲建设机器人 ${counts.construction} · 飞行中 ${counts.flying}</div>`;
+    const stock = [...g.logistics.stock(n)].sort((a, b) => b[1] - a[1]);
+    html += `<div class="section">网络库存（点击取一组到背包）</div><div class="slots">`;
+    for (const [id, k] of stock.slice(0, 30)) {
+      html += `<button class="slot" data-act="net-take" data-item="${id}">${icon(id)}<b>${fmt(k)}</b><small>${esc(ITEMS[id].name)}</small></button>`;
+    }
+    html += stock.length ? '</div>' : '<span class="dim">空（供货箱和仓储箱里的物品会显示在这里）</span></div>';
+    if (n.chests.some((c) => c.role === 'storage')) {
+      const items = g.player.entries().filter(([id]) => id !== 'logistic-robot' && id !== 'construction-robot');
+      if (items.length) {
+        html += '<div class="section">存入网络（整类放进仓储箱）</div><div class="slots">';
+        for (const [id, k] of items) html += `<button class="slot" data-act="net-store" data-item="${id}">${icon(id)}<b>${fmt(k)}</b><small>${esc(ITEMS[id].name)}</small></button>`;
+        html += '</div>';
+      }
     }
     return html;
   }
@@ -1355,6 +1460,11 @@ export class Hud {
         ? `<div class="label">正在研究：${esc(t.name)}（${g.researchUnits[t.id] ?? 0}/${g.techCount(t.id)}）· 本单位进度</div><div class="bar" data-bar="ent"><i></i></div>`
         : `<div class="power warn">未选择研究 <button class="mini" data-act="open-research">打开研究面板</button></div>`;
     } else if (e instanceof Chest) {
+      if (e instanceof LogisticChest) {
+        const net = g.logistics.networkOf(e);
+        body += `<div class="dim">${ROLE_TEXT[e.role]}${net ? '' : ' <b class="bad">⚠️ 不在任何机器人指令平台的物流范围内</b>'}</div>`;
+        if (e.role === 'requester') body += this.renderRequests(e);
+      }
       body += '<div class="slots">';
       for (const [id, n] of e.inv.entries()) body += slot(ITEMS[id].name, id, n, 'take', `data-item="${id}"`);
       body += `</div><div class="dim">已用 ${e.inv.usedSlots()}/${e.inv.slots} 格 · 点击物品取出</div>
@@ -1362,6 +1472,8 @@ export class Hud {
         <div class="row stepper"><button data-act="limit" data-n="-1">−</button>
           <span>${e.limit === null ? '不限' : `${e.limit} 格`}</span>
           <button data-act="limit" data-n="1">＋</button><button data-act="limit" data-n="off">不限</button></div>`;
+    } else if (e instanceof Roboport) {
+      body += this.renderRoboport(g, e);
     } else if (e instanceof Belt) {
       const lanes = [0, 1].map((l) => e.items.filter((i) => i.lane === l).length);
       body += `<div class="dim">方向 ${DIR_NAMES[e.dir]}${e.curve !== null ? '（弯道）' : ''} · 速度 ${(e.speed * 60).toFixed(2)} 格/秒 · 左车道 ${lanes[0]} 个 / 右车道 ${lanes[1]} 个物品</div>

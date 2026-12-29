@@ -42,7 +42,12 @@ export type EntityType =
   | 'offshore-pump'
   | 'boiler'
   | 'steam-engine'
-  | 'radar';
+  | 'radar'
+  | 'roboport'
+  | 'passive-provider-chest'
+  | 'active-provider-chest'
+  | 'storage-chest'
+  | 'requester-chest';
 
 /** Belt-like tiers: speed in tiles/second and underground range. */
 export const BELT_TIERS: Record<string, { speed: number; range: number; color: string }> = {
@@ -178,6 +183,16 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'steam-engine', name: '蒸汽机', short: '蒸', color: '#8a8a70', stack: 10, shape: 'building', place: 'steam-engine' },
   { id: 'radar', name: '雷达', short: '雷', color: '#6a8a6a', stack: 50, shape: 'building', place: 'radar' },
   { id: 'cliff-explosives', name: '悬崖炸药', short: '炸', color: '#c84a2a', stack: 20, shape: 'part' },
+  { id: 'battery', name: '电池', short: '池', color: '#8aa03a', stack: 200, shape: 'part' },
+  { id: 'electric-engine', name: '电动机', short: '电机', color: '#4a8ab0', stack: 50, shape: 'part' },
+  { id: 'flying-robot-frame', name: '飞行机器人框架', short: '框', color: '#9aa0a8', stack: 50, shape: 'part' },
+  { id: 'logistic-robot', name: '物流机器人', short: '物机', color: '#e0a040', stack: 50, shape: 'part' },
+  { id: 'construction-robot', name: '建设机器人', short: '建机', color: '#60c070', stack: 50, shape: 'part' },
+  { id: 'roboport', name: '机器人指令平台', short: '平台', color: '#5a5a48', stack: 10, shape: 'building', place: 'roboport' },
+  { id: 'passive-provider-chest', name: '被动供货箱', short: '红箱', color: '#c84a3a', stack: 50, shape: 'building', place: 'passive-provider-chest' },
+  { id: 'active-provider-chest', name: '主动供货箱', short: '紫箱', color: '#9a4ac8', stack: 50, shape: 'building', place: 'active-provider-chest' },
+  { id: 'storage-chest', name: '仓储箱', short: '黄箱', color: '#d8b83a', stack: 50, shape: 'building', place: 'storage-chest' },
+  { id: 'requester-chest', name: '请求箱', short: '蓝箱', color: '#3a7ad8', stack: 50, shape: 'building', place: 'requester-chest' },
 ];
 
 export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((d) => [d.id, d]));
@@ -247,6 +262,11 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
   boiler: { type: 'boiler', name: '锅炉', size: 2, rotatable: false },
   'steam-engine': { type: 'steam-engine', name: '蒸汽机', size: 3, rotatable: false, power: 'producer' },
   radar: { type: 'radar', name: '雷达', size: 3, rotatable: false, power: 'consumer' },
+  roboport: { type: 'roboport', name: '机器人指令平台', size: 4, rotatable: false, power: 'consumer' },
+  'passive-provider-chest': { type: 'passive-provider-chest', name: '被动供货箱', size: 1, rotatable: false },
+  'active-provider-chest': { type: 'active-provider-chest', name: '主动供货箱', size: 1, rotatable: false },
+  'storage-chest': { type: 'storage-chest', name: '仓储箱', size: 1, rotatable: false },
+  'requester-chest': { type: 'requester-chest', name: '请求箱', size: 1, rotatable: false },
 };
 
 export const BUILD_ORDER: EntityType[] = [
@@ -269,6 +289,10 @@ export const BUILD_ORDER: EntityType[] = [
   'electric-furnace',
   'chest',
   'steel-chest',
+  'passive-provider-chest',
+  'active-provider-chest',
+  'storage-chest',
+  'requester-chest',
   'assembler',
   'assembler-2',
   'assembler-3',
@@ -284,6 +308,7 @@ export const BUILD_ORDER: EntityType[] = [
   'substation',
   'lab',
   'radar',
+  'roboport',
   'beacon',
   'pumpjack',
   'refinery',
@@ -347,6 +372,17 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('steam-engine', '蒸汽机', 'craft', 0.5, { 'iron-gear': 8, 'iron-plate': 15 }, { 'steam-engine': 1 }),
     R('radar', '雷达', 'craft', 0.5, { circuit: 5, 'iron-gear': 5, 'iron-plate': 10 }, { radar: 1 }),
     R('cliff-explosives', '悬崖炸药', 'craft', 8, { coal: 10, sulfur: 5, 'iron-plate': 5 }, { 'cliff-explosives': 1 }),
+    // ---- Robots
+    R('battery', '电池', 'chem', 4, { 'sulfuric-acid': 2, 'iron-plate': 1, 'copper-plate': 1 }, { battery: 1 }),
+    R('electric-engine', '电动机', 'craft', 10, { engine: 1, circuit: 2 }, { 'electric-engine': 1 }),
+    R('flying-robot-frame', '飞行机器人框架', 'craft', 20, { 'electric-engine': 1, battery: 2, 'steel-plate': 1, circuit: 3 }, { 'flying-robot-frame': 1 }),
+    R('logistic-robot', '物流机器人', 'craft', 0.5, { 'flying-robot-frame': 1, 'advanced-circuit': 2 }, { 'logistic-robot': 1 }),
+    R('construction-robot', '建设机器人', 'craft', 0.5, { 'flying-robot-frame': 1, circuit: 2 }, { 'construction-robot': 1 }),
+    R('roboport', '机器人指令平台', 'craft', 5, { 'steel-plate': 20, 'iron-gear': 20, 'advanced-circuit': 20 }, { roboport: 1 }),
+    R('passive-provider-chest', '被动供货箱', 'craft', 0.5, { 'steel-chest': 1, circuit: 3, 'advanced-circuit': 1 }, { 'passive-provider-chest': 1 }),
+    R('active-provider-chest', '主动供货箱', 'craft', 0.5, { 'steel-chest': 1, circuit: 3, 'advanced-circuit': 1 }, { 'active-provider-chest': 1 }),
+    R('storage-chest', '仓储箱', 'craft', 0.5, { 'steel-chest': 1, circuit: 3, 'advanced-circuit': 1 }, { 'storage-chest': 1 }),
+    R('requester-chest', '请求箱', 'craft', 0.5, { 'steel-chest': 1, circuit: 3, 'advanced-circuit': 1 }, { 'requester-chest': 1 }),
     R('pole', '电线杆', 'craft', 0.5, { 'copper-cable': 2, 'iron-plate': 1 }, { pole: 2 }),
     R('lab', '研究中心', 'craft', 2, { circuit: 10, 'iron-gear': 10, belt: 4 }, { lab: 1 }),
     // ---- Endgame (oil, chemical science, rocket)
@@ -459,6 +495,10 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
       { id: 'space-science', name: '太空研究', desc: '解锁卫星。把卫星放进火箭发射井一起发射，会带回 1000 个太空研究包', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1 }, count: 200, time: 30, prereq: ['utility-science', 'production-science', 'accumulators'], unlocks: ['satellite'] },
       { id: 'effect-transmission', name: '效果传输', desc: '解锁插件塔（3x3，2 个模块槽）：把自身模块效果的 50% 传给周围 9x9 范围内有模块槽的机器。不能装产能模块', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1 }, count: 75, time: 30, prereq: ['production-science', 'advanced-electronics-2'], unlocks: ['beacon'] },
       { id: 'cliff-explosives', name: '悬崖炸药', desc: '解锁悬崖炸药（煤 + 硫磺 + 铁板）。背包里有炸药时，用 ✋ 点悬崖或用 ⬚ 框选悬崖即可炸开 3x3 范围', packs: { 'red-science': 1, 'green-science': 1 }, count: 100, time: 15, prereq: ['oil-processing'], unlocks: ['cliff-explosives'] },
+      { id: 'robotics', name: '机器人学', desc: '解锁电池（化工厂：硫酸 + 铁板 + 铜板）、电动机和飞行机器人框架', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['advanced-electronics-2'], unlocks: ['battery', 'electric-engine', 'flying-robot-frame'] },
+      { id: 'construction-robotics', name: '建设机器人', desc: '解锁机器人指令平台、建设机器人、被动供货箱、仓储箱。指令平台 110x110 范围内的蓝图虚影由建设机器人用物流网络里的物品自动建造', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['robotics'], unlocks: ['roboport', 'construction-robot', 'passive-provider-chest', 'storage-chest'] },
+      { id: 'logistic-robotics', name: '物流机器人', desc: '解锁物流机器人和请求箱：物流机器人把供货箱/仓储箱里的物品送到请求箱（指令平台 50x50 范围内）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 150, time: 20, prereq: ['robotics'], unlocks: ['roboport', 'logistic-robot', 'passive-provider-chest', 'storage-chest', 'requester-chest'] },
+      { id: 'logistic-system', name: '物流系统', desc: '解锁主动供货箱：放进去的物品会被机器人主动搬到仓储箱', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'yellow-science': 1 }, count: 200, time: 30, prereq: ['logistic-robotics', 'utility-science'], unlocks: ['active-provider-chest'] },
       { id: 'mining-productivity-inf', name: '采矿产能（无限）', desc: '每级让所有采矿机和抽油机额外产出 +10%（不消耗矿藏）。可无限研究，每级成本递增', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1, 'white-science': 1 }, count: 100, time: 60, prereq: ['space-science', 'mining-productivity-2'], unlocks: [], infinite: true, miningProductivity: 0.1 },
     ] as Tech[]
   ).map((t) => [t.id, t]),
@@ -651,6 +691,33 @@ export const OBSTACLE_SECONDS = { tree: 0.5, rock: 1.5 };
 export const RADAR = { power: 300e3, nearby: 3, range: 14, scanEnergy: 3e6 };
 /** Chunks charted around spawn in a new game (Chebyshev radius in chunks). */
 export const START_CHART_RADIUS = 3;
+
+/** Logistic chest behaviour. */
+export type LogisticRole = 'passive' | 'active' | 'storage' | 'requester';
+export const LOGISTIC_ROLE: Partial<Record<EntityType, LogisticRole>> = {
+  'passive-provider-chest': 'passive',
+  'active-provider-chest': 'active',
+  'storage-chest': 'storage',
+  'requester-chest': 'requester',
+};
+
+/**
+ * Roboports: `logistic`/`construction` are half-widths of the square areas around the roboport centre.
+ * Robots fly at `speed` tiles/tick (20% without power) carrying up to `cargo` items.
+ */
+export const ROBOPORT = {
+  logistic: 25,
+  construction: 55,
+  power: 50e3,
+  /** Extra draw per robot in flight from this roboport (charging). */
+  robotPower: 20e3,
+  robotSlots: 100,
+  speed: 3 / TPS,
+  cargo: 4,
+  maxRequests: 4,
+  /** Ticks between dispatch passes. */
+  schedule: 10,
+};
 
 export interface Goal {
   text: string;

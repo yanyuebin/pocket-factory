@@ -11,11 +11,13 @@ import {
   FURNACE_SPECS,
   INSERTER_SPECS,
   ITEMS,
+  LOGISTIC_ROLE,
   MODULE_SLOTS,
   MODULES,
   productivityAllowed,
   RADAR,
   RECIPES,
+  ROBOPORT,
   ROCKET_PART,
   SATELLITE_PACKS,
   SCIENCE_PACKS,
@@ -25,7 +27,7 @@ import {
   TPS,
   UNDERGROUND_TIER,
 } from './data';
-import type { Dir, EntityType, InserterSpec, ModuleEffect, Recipe, Tech } from './data';
+import type { Dir, EntityType, InserterSpec, LogisticRole, ModuleEffect, Recipe, Tech } from './data';
 import { Inventory } from './inventory';
 import type { PowerNet } from './power';
 import type { World } from './world';
@@ -818,6 +820,87 @@ export class Chest extends Entity {
 export class SteelChest extends Chest {
   override readonly type: EntityType = 'steel-chest';
   override inv = new Inventory(BALANCE.steelChestSlots);
+}
+
+export interface LogisticRequest {
+  item: string;
+  count: number;
+}
+
+/** Chests that are part of a robot logistic network. Behaviour depends on the type (see LOGISTIC_ROLE). */
+export class LogisticChest extends Chest {
+  override readonly type: EntityType = 'passive-provider-chest';
+  override inv = new Inventory(BALANCE.steelChestSlots);
+  /** Requester chests: items to keep stocked. */
+  requests: LogisticRequest[] = [];
+
+  get role(): LogisticRole {
+    return LOGISTIC_ROLE[this.type]!;
+  }
+
+  override serialize() {
+    return this.requests.length ? { ...super.serialize(), requests: this.requests } : super.serialize();
+  }
+  override load(d: Record<string, any>) {
+    super.load(d);
+    this.requests = Array.isArray(d.requests)
+      ? (d.requests as LogisticRequest[]).filter((r) => ITEMS[r.item] && r.count > 0).slice(0, ROBOPORT.maxRequests)
+      : [];
+  }
+}
+export class PassiveProviderChest extends LogisticChest {
+  override readonly type: EntityType = 'passive-provider-chest';
+}
+export class ActiveProviderChest extends LogisticChest {
+  override readonly type: EntityType = 'active-provider-chest';
+}
+export class StorageChest extends LogisticChest {
+  override readonly type: EntityType = 'storage-chest';
+}
+export class RequesterChest extends LogisticChest {
+  override readonly type: EntityType = 'requester-chest';
+}
+
+/** Hub of a robot network: stores and charges robots. */
+export class Roboport extends Entity {
+  readonly type = 'roboport';
+  /** Robots parked here. */
+  logistic = 0;
+  construction = 0;
+  /** Robots currently flying from here (set by the logistic system; drives charging power). */
+  flying = 0;
+  powered = false;
+
+  override update() {
+    const s = this.drawPower(ROBOPORT.power + this.flying * ROBOPORT.robotPower);
+    this.powered = s > 0;
+    if (s > 0) this.status = this.logistic + this.construction + this.flying > 0 ? 'working' : 'idle';
+  }
+
+  override canAccept(item: string) {
+    if (item === 'logistic-robot') return this.logistic < ROBOPORT.robotSlots;
+    if (item === 'construction-robot') return this.construction < ROBOPORT.robotSlots;
+    return false;
+  }
+  override insert(item: string) {
+    if (!this.canAccept(item)) return false;
+    if (item === 'logistic-robot') this.logistic++;
+    else this.construction++;
+    return true;
+  }
+  override contents() {
+    const bag: Record<string, number> = {};
+    addTo(bag, 'logistic-robot', this.logistic);
+    addTo(bag, 'construction-robot', this.construction);
+    return bag;
+  }
+  override serialize() {
+    return { ...super.serialize(), logistic: this.logistic, construction: this.construction };
+  }
+  override load(d: Record<string, any>) {
+    this.logistic = d.logistic ?? 0;
+    this.construction = d.construction ?? 0;
+  }
 }
 
 // ---------------------------------------------------------------- Mining drills
@@ -1795,6 +1878,11 @@ const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Di
   boiler: Boiler,
   'steam-engine': SteamEngine,
   radar: Radar,
+  roboport: Roboport,
+  'passive-provider-chest': PassiveProviderChest,
+  'active-provider-chest': ActiveProviderChest,
+  'storage-chest': StorageChest,
+  'requester-chest': RequesterChest,
 };
 
 export function createEntity(type: EntityType, id: number, x: number, y: number, dir: Dir): Entity {

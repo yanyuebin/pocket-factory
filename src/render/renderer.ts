@@ -1,4 +1,4 @@
-import { ACCUMULATOR, BALANCE, BEACON, BELT_TIERS, DX, DY, ENTITIES, ITEMS, OIL_CODE, POLE_SPECS, RECIPES, RESOURCE_COLORS } from '../core/data';
+import { ACCUMULATOR, BALANCE, BEACON, BELT_TIERS, DX, DY, ENTITIES, ITEMS, OIL_CODE, POLE_SPECS, RECIPES, RESOURCE_COLORS, ROBOPORT } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
 import type { Blueprint } from '../core/blueprint';
 import {
@@ -15,6 +15,7 @@ import {
   Lab,
   MiningDrill,
   OffshorePump,
+  Roboport,
   RocketSilo,
   SolarPanel,
   Splitter,
@@ -126,6 +127,7 @@ export class Renderer {
     for (const e of visible) if (e instanceof Inserter) this.drawInserter(e);
     for (const e of visible) if (isPole(e)) this.drawPole(e);
     this.drawWires(g, x0, y0, x1, y1);
+    this.drawRobots(g, x0, y0, x1, y1);
     this.drawNight(g);
     this.drawGhosts(g, x0, y0, x1, y1);
 
@@ -156,6 +158,7 @@ export class Renderer {
       }
       if (isPole(e)) this.drawSupplyArea(e.type, e.x, e.y, 'rgba(77,210,255,0.18)');
       if (e instanceof Beacon) this.drawBeaconArea(e.x, e.y, 0.14);
+      if (e instanceof Roboport) this.drawRoboportArea(e.x, e.y);
       if (e instanceof Underground) {
         const p = e.partnerEntity(g);
         if (p) {
@@ -189,6 +192,7 @@ export class Renderer {
     for (const e of visible) if (isPole(e)) this.drawSupplyArea(e.type, e.x, e.y, 'rgba(77,210,255,0.12)');
     const gh = overlay.ghost;
     if (gh?.type === 'beacon') this.drawBeaconArea(gh.x, gh.y, 0.2);
+    if (gh?.type === 'roboport') this.drawRoboportArea(gh.x, gh.y);
     if (gh && POLE_SPECS[gh.type]) {
       const s = ENTITIES[gh.type].size;
       this.drawSupplyArea(gh.type, gh.x, gh.y, 'rgba(77,210,255,0.22)');
@@ -198,6 +202,40 @@ export class Renderer {
       this.ctx.arc(gh.x + s / 2, gh.y + s / 2, POLE_SPECS[gh.type].reach, 0, Math.PI * 2);
       this.ctx.stroke();
     }
+  }
+
+  /** Robots in flight: small drones with a shadow, carrying their cargo. */
+  private drawRobots(g: Game, x0: number, y0: number, x1: number, y1: number) {
+    const ctx = this.ctx;
+    for (const t of g.logistics.tasks) {
+      if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
+      const bob = Math.sin((g.tick + t.home * 7) * 0.15) * 0.05;
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath();
+      ctx.ellipse(t.x + 0.25, t.y + 0.35, 0.2, 0.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = t.kind === 'logistic' ? '#e0a040' : '#60c070';
+      ctx.beginPath();
+      ctx.arc(t.x, t.y - 0.25 + bob, 0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2a2a2a';
+      ctx.fillRect(t.x - 0.26, t.y - 0.29 + bob, 0.52, 0.06);
+      if (t.cargo > 0) this.drawItem(t.item, t.x, t.y - 0.02 + bob, 0.11);
+    }
+  }
+
+  /** Logistic (orange) and construction (green) areas of a roboport with top-left (x, y). */
+  private drawRoboportArea(x: number, y: number) {
+    const ctx = this.ctx;
+    const cx = x + 2;
+    const cy = y + 2;
+    ctx.fillStyle = 'rgba(255,170,60,0.12)';
+    ctx.fillRect(cx - ROBOPORT.logistic, cy - ROBOPORT.logistic, 2 * ROBOPORT.logistic, 2 * ROBOPORT.logistic);
+    ctx.strokeStyle = 'rgba(120,220,120,0.6)';
+    ctx.lineWidth = 0.08;
+    ctx.setLineDash([0.4, 0.3]);
+    ctx.strokeRect(cx - ROBOPORT.construction, cy - ROBOPORT.construction, 2 * ROBOPORT.construction, 2 * ROBOPORT.construction);
+    ctx.setLineDash([]);
   }
 
   /** Area a beacon (top-left x, y) affects. */
@@ -857,14 +895,40 @@ export class Renderer {
     const working = e.status === 'working';
     switch (e.type) {
       case 'chest':
-      case 'steel-chest': {
-        const steel = e.type === 'steel-chest';
+      case 'steel-chest':
+      case 'passive-provider-chest':
+      case 'active-provider-chest':
+      case 'storage-chest':
+      case 'requester-chest': {
+        const steel = e.type !== 'chest';
         ctx.fillStyle = steel ? '#55606b' : '#7d8288';
         ctx.fillRect(e.x + 0.1, e.y + 0.12, 0.8, 0.76);
-        ctx.fillStyle = steel ? '#3a434c' : '#5c6066';
+        const band = ITEMS[e.type].color;
+        ctx.fillStyle = e.type.endsWith('provider-chest') || e.type === 'storage-chest' || e.type === 'requester-chest' ? band : steel ? '#3a434c' : '#5c6066';
         ctx.fillRect(e.x + 0.1, e.y + 0.42, 0.8, 0.1);
         ctx.fillStyle = steel ? '#e0c060' : '#c9cdd2';
         ctx.fillRect(e.x + 0.45, e.y + 0.4, 0.1, 0.14);
+        break;
+      }
+      case 'roboport': {
+        const rp = e as Roboport;
+        this.box(e.x, e.y, s, '#3e3c30', '#5c5a44');
+        ctx.fillStyle = '#2a2820';
+        ctx.fillRect(e.x + 0.9, e.y + 0.9, 2.2, 2.2);
+        const lit = rp.powered ? (Math.sin(tick * 0.1) > 0 ? '#ffb030' : '#c07a20') : '#555';
+        ctx.fillStyle = lit;
+        for (const [lx, ly] of [
+          [0.35, 0.35],
+          [3.65, 0.35],
+          [0.35, 3.65],
+          [3.65, 3.65],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(e.x + lx, e.y + ly, 0.14, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (rp.logistic) this.drawItem('logistic-robot', e.x + 1.6, e.y + 2, 0.28);
+        if (rp.construction) this.drawItem('construction-robot', e.x + 2.4, e.y + 2, 0.28);
         break;
       }
       case 'burner-drill':
