@@ -41,7 +41,8 @@ export type EntityType =
   | 'beacon'
   | 'offshore-pump'
   | 'boiler'
-  | 'steam-engine';
+  | 'steam-engine'
+  | 'radar';
 
 /** Belt-like tiers: speed in tiles/second and underground range. */
 export const BELT_TIERS: Record<string, { speed: number; range: number; color: string }> = {
@@ -175,6 +176,8 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'offshore-pump', name: '抽水机', short: '泵', color: '#3a8ac0', stack: 20, shape: 'building', place: 'offshore-pump' },
   { id: 'boiler', name: '锅炉', short: '锅', color: '#a0603a', stack: 50, shape: 'building', place: 'boiler' },
   { id: 'steam-engine', name: '蒸汽机', short: '蒸', color: '#8a8a70', stack: 10, shape: 'building', place: 'steam-engine' },
+  { id: 'radar', name: '雷达', short: '雷', color: '#6a8a6a', stack: 50, shape: 'building', place: 'radar' },
+  { id: 'cliff-explosives', name: '悬崖炸药', short: '炸', color: '#c84a2a', stack: 20, shape: 'part' },
 ];
 
 export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((d) => [d.id, d]));
@@ -243,6 +246,7 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
   'offshore-pump': { type: 'offshore-pump', name: '抽水机', size: 1, rotatable: true },
   boiler: { type: 'boiler', name: '锅炉', size: 2, rotatable: false },
   'steam-engine': { type: 'steam-engine', name: '蒸汽机', size: 3, rotatable: false, power: 'producer' },
+  radar: { type: 'radar', name: '雷达', size: 3, rotatable: false, power: 'consumer' },
 };
 
 export const BUILD_ORDER: EntityType[] = [
@@ -279,6 +283,7 @@ export const BUILD_ORDER: EntityType[] = [
   'big-pole',
   'substation',
   'lab',
+  'radar',
   'beacon',
   'pumpjack',
   'refinery',
@@ -340,6 +345,8 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('offshore-pump', '抽水机', 'craft', 0.5, { circuit: 2, 'iron-gear': 1, 'iron-plate': 1 }, { 'offshore-pump': 1 }),
     R('boiler', '锅炉', 'craft', 0.5, { furnace: 1, 'iron-plate': 4 }, { boiler: 1 }),
     R('steam-engine', '蒸汽机', 'craft', 0.5, { 'iron-gear': 8, 'iron-plate': 15 }, { 'steam-engine': 1 }),
+    R('radar', '雷达', 'craft', 0.5, { circuit: 5, 'iron-gear': 5, 'iron-plate': 10 }, { radar: 1 }),
+    R('cliff-explosives', '悬崖炸药', 'craft', 8, { coal: 10, sulfur: 5, 'iron-plate': 5 }, { 'cliff-explosives': 1 }),
     R('pole', '电线杆', 'craft', 0.5, { 'copper-cable': 2, 'iron-plate': 1 }, { pole: 2 }),
     R('lab', '研究中心', 'craft', 2, { circuit: 10, 'iron-gear': 10, belt: 4 }, { lab: 1 }),
     // ---- Endgame (oil, chemical science, rocket)
@@ -380,7 +387,7 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
 export const DEFAULT_RECIPES: readonly string[] = [
   'iron-plate', 'copper-plate', 'stone-brick', 'iron-gear', 'copper-cable', 'circuit', 'red-science',
   'belt', 'inserter', 'chest', 'furnace', 'burner-drill', 'assembler', 'generator', 'pole', 'lab',
-  'offshore-pump', 'boiler', 'steam-engine',
+  'offshore-pump', 'boiler', 'steam-engine', 'radar',
 ];
 
 export const SMELT_BY_INPUT: Record<string, Recipe> = Object.fromEntries(
@@ -451,6 +458,7 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
       { id: 'modules-3', name: '模块 3', desc: '解锁速度/节能/产能模块 3', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1 }, count: 200, time: 30, prereq: ['modules-2', 'utility-science'], unlocks: ['speed-module-3', 'efficiency-module-3', 'productivity-module-3'] },
       { id: 'space-science', name: '太空研究', desc: '解锁卫星。把卫星放进火箭发射井一起发射，会带回 1000 个太空研究包', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1 }, count: 200, time: 30, prereq: ['utility-science', 'production-science', 'accumulators'], unlocks: ['satellite'] },
       { id: 'effect-transmission', name: '效果传输', desc: '解锁插件塔（3x3，2 个模块槽）：把自身模块效果的 50% 传给周围 9x9 范围内有模块槽的机器。不能装产能模块', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1 }, count: 75, time: 30, prereq: ['production-science', 'advanced-electronics-2'], unlocks: ['beacon'] },
+      { id: 'cliff-explosives', name: '悬崖炸药', desc: '解锁悬崖炸药（煤 + 硫磺 + 铁板）。背包里有炸药时，用 ✋ 点悬崖或用 ⬚ 框选悬崖即可炸开 3x3 范围', packs: { 'red-science': 1, 'green-science': 1 }, count: 100, time: 15, prereq: ['oil-processing'], unlocks: ['cliff-explosives'] },
       { id: 'mining-productivity-inf', name: '采矿产能（无限）', desc: '每级让所有采矿机和抽油机额外产出 +10%（不消耗矿藏）。可无限研究，每级成本递增', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1, 'white-science': 1 }, count: 100, time: 60, prereq: ['space-science', 'mining-productivity-2'], unlocks: [], infinite: true, miningProductivity: 0.1 },
     ] as Tech[]
   ).map((t) => [t.id, t]),
@@ -635,6 +643,14 @@ export const STEAM = {
 };
 /** Seconds to clear an obstacle by hand. */
 export const OBSTACLE_SECONDS = { tree: 0.5, rock: 1.5 };
+
+/**
+ * Radar: keeps chunks within `nearby` (Chebyshev, in chunks) charted while powered, and slowly
+ * scans uncharted chunks out to `range`, nearest first, spending `scanEnergy` per chunk.
+ */
+export const RADAR = { power: 300e3, nearby: 3, range: 14, scanEnergy: 3e6 };
+/** Chunks charted around spawn in a new game (Chebyshev radius in chunks). */
+export const START_CHART_RADIUS = 3;
 
 export interface Goal {
   text: string;

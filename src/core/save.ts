@@ -5,7 +5,7 @@ import type { EntityType } from './data';
 import { restoreEntity, RocketSilo } from './entities';
 import { Game } from './game';
 import type { CraftJob, ManualMine } from './game';
-import { tileKey } from './world';
+import { chunkOf, tileKey } from './world';
 
 export const SAVE_VERSION = 1;
 export const SAVE_KEY = 'pocket-factory-save-v1';
@@ -44,6 +44,8 @@ export interface SaveData {
   /** 2+: world has water/trees/rocks. Older saves get the tiles under their buildings forced to land. */
   worldVersion?: number;
   cleared?: string[];
+  /** Explored chunk keys; older saves chart the area around their buildings. */
+  charted?: string[];
   researched?: string[];
   researchUnits?: Record<string, number>;
   techLevels?: Record<string, number>;
@@ -73,6 +75,7 @@ export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
     mined: [...g.world.modified.entries()],
     worldVersion: WORLD_VERSION,
     cleared: [...g.world.cleared],
+    charted: [...g.charted],
     researched: [...g.researched],
     researchUnits: g.researchUnits,
     techLevels: g.techLevels,
@@ -112,6 +115,11 @@ export function deserialize(data: SaveData): Game {
     g.addEntity(restoreEntity(raw as Record<string, unknown>));
   }
   g.nextId = Math.max(g.nextId, data.nextId ?? 1);
+  if (data.charted) for (const k of data.charted) g.charted.add(k);
+  else {
+    // Saves from before map charting: explore around everything already built or planned.
+    for (const p of [...(data.entities ?? []), ...(data.ghosts ?? [])] as { x: number; y: number }[]) g.chartArea(chunkOf(p.x), chunkOf(p.y), 1);
+  }
   for (const gh of data.ghosts ?? []) if (ENTITIES[gh.type]) g.placeGhost(gh);
   for (const [id, t] of data.upgrades ?? []) {
     const e = g.entities.get(id);

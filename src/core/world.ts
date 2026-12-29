@@ -10,19 +10,22 @@ export const Terrain = {
   Tree: 2,
   Rock: 3,
   HugeRock: 4,
+  Cliff: 5,
 } as const;
 export type Terrain = (typeof Terrain)[keyof typeof Terrain];
 
-/** Items dropped when clearing an obstacle. */
+/** Items dropped when clearing an obstacle (cliffs drop nothing and need explosives). */
 export const OBSTACLE_LOOT: Record<number, Record<string, number>> = {
   [Terrain.Tree]: { wood: 4 },
   [Terrain.Rock]: { stone: 20 },
   [Terrain.HugeRock]: { stone: 24, coal: 24 },
+  [Terrain.Cliff]: {},
 };
 export const OBSTACLE_NAME: Record<number, string> = {
   [Terrain.Tree]: '树',
   [Terrain.Rock]: '石头',
   [Terrain.HugeRock]: '巨石',
+  [Terrain.Cliff]: '悬崖',
 };
 
 interface Chunk {
@@ -63,6 +66,9 @@ const STARTER_LAKE = { x: -15, y: 3, r: 3.5 };
 const CLEAR_RADIUS = 30;
 
 export const tileKey = (x: number, y: number) => `${x},${y}`;
+export const chunkKey = (cx: number, cy: number) => `${cx},${cy}`;
+/** Chunk coordinate containing a tile coordinate. */
+export const chunkOf = (t: number) => Math.floor(t / CHUNK);
 
 export class World {
   private chunks = new Map<string, Chunk>();
@@ -82,6 +88,9 @@ export class World {
     const dist = Math.sqrt(x * x + y * y);
     if (dist >= STARTER_RADIUS && fbm(x / 34 + 9000, y / 34, this.seed + 4242, 3) > 0.7) return Terrain.Water;
     if (resource || dist < CLEAR_RADIUS) return Terrain.Land;
+    // Cliffs follow broken contour lines of a smooth height field.
+    const height = fbm(x / 48 + 700, y / 48, this.seed + 6060, 2) * 7;
+    if (height - Math.floor(height) < 0.08 && valueNoise(x / 9, y / 9, this.seed + 6161) > 0.4) return Terrain.Cliff;
     const h = hash2(x, y, this.seed + 57);
     if (h < 0.0015) return Terrain.HugeRock;
     if (h < 0.006) return Terrain.Rock;
@@ -192,14 +201,29 @@ export class World {
     return t >= Terrain.Tree ? t : null;
   }
 
-  /** Remove a tree/rock. Returns what it drops, or null if there was none. */
+  /** Remove a tree/rock. Returns what it drops, or null if there was none (cliffs need {@link blastCliffs}). */
   clearObstacle(x: number, y: number): Record<string, number> | null {
     const [c, i] = this.locate(x, y);
     const t = c.terrain[i];
-    if (t < Terrain.Tree) return null;
+    if (t < Terrain.Tree || t === Terrain.Cliff) return null;
     c.terrain[i] = Terrain.Land;
     this.cleared.add(tileKey(x, y));
     return OBSTACLE_LOOT[t];
+  }
+
+  /** Blow up cliffs in the 3x3 area around (x, y). Returns how many cliff tiles were removed. */
+  blastCliffs(x: number, y: number): number {
+    let n = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const [c, i] = this.locate(x + dx, y + dy);
+        if (c.terrain[i] !== Terrain.Cliff) continue;
+        c.terrain[i] = Terrain.Land;
+        this.cleared.add(tileKey(x + dx, y + dy));
+        n++;
+      }
+    }
+    return n;
   }
 
   /** Force tiles to plain land (restoring any resource water was hiding). Must be called before chunks are generated. */

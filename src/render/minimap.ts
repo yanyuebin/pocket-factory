@@ -1,33 +1,47 @@
 import { ENTITIES, RESOURCE_COLORS } from '../core/data';
 import type { EntityType } from '../core/data';
 import type { Game } from '../core/game';
-import { Terrain } from '../core/world';
+import { chunkKey, chunkOf, Terrain } from '../core/world';
+import type { World } from '../core/world';
 import type { Camera } from './renderer';
 
 /** Tiles shown across the minimap (1 tile = 1 pixel). */
 const SPAN = 160;
 
-function hexToRgb(hex: string): [number, number, number] {
+export type Rgb = [number, number, number];
+
+function hexToRgb(hex: string): Rgb {
   const n = parseInt(hex.slice(1), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-const GROUND: [number, number, number] = [43, 38, 29];
+const GROUND: Rgb = [43, 38, 29];
 const RESOURCE_RGB = RESOURCE_COLORS.map((c) => (c ? hexToRgb(c) : GROUND));
-const OIL_RGB: [number, number, number] = [150, 90, 200];
-const TERRAIN_RGB: Record<number, [number, number, number]> = {
+const OIL_RGB: Rgb = [150, 90, 200];
+export const FOG_RGB: Rgb = [12, 11, 9];
+const TERRAIN_RGB: Record<number, Rgb> = {
   [Terrain.Water]: [36, 80, 120],
   [Terrain.Tree]: [42, 78, 38],
   [Terrain.Rock]: [110, 106, 100],
   [Terrain.HugeRock]: [110, 106, 100],
+  [Terrain.Cliff]: [88, 62, 40],
 };
 
-function entityColor(type: EntityType): [number, number, number] {
+/** Map colour of a (charted) tile. */
+export function tileRgb(w: World, x: number, y: number): Rgb {
+  const ter = w.terrain(x, y);
+  if (ter !== Terrain.Land) return TERRAIN_RGB[ter];
+  const code = w.resourceCode(x, y);
+  return code === 5 ? OIL_RGB : RESOURCE_RGB[code];
+}
+
+export function entityColor(type: EntityType): Rgb {
   const def = ENTITIES[type];
   if (type.includes('belt') || type.includes('underground') || type === 'splitter') return [230, 190, 60];
   if (type.includes('inserter')) return [220, 140, 50];
   if (def.power === 'pole') return [120, 200, 255];
   if (type === 'solar-panel') return [70, 110, 200];
+  if (type === 'radar') return [120, 220, 140];
   if (type.includes('chest')) return [150, 150, 160];
   return [170, 175, 190];
 }
@@ -72,14 +86,15 @@ export class Minimap {
       d[i + 3] = 255;
     };
     for (let py = 0; py < SPAN; py++) {
+      let lastCx = NaN;
+      let charted = false;
       for (let px = 0; px < SPAN; px++) {
-        const ter = w.terrain(x0 + px, y0 + py);
-        if (ter !== Terrain.Land) {
-          set(px, py, TERRAIN_RGB[ter]);
-          continue;
+        const cx = chunkOf(x0 + px);
+        if (cx !== lastCx) {
+          lastCx = cx;
+          charted = g.charted.has(chunkKey(cx, chunkOf(y0 + py)));
         }
-        const code = w.resourceCode(x0 + px, y0 + py);
-        set(px, py, code === 5 ? OIL_RGB : RESOURCE_RGB[code]);
+        set(px, py, charted ? tileRgb(w, x0 + px, y0 + py) : FOG_RGB);
       }
     }
     for (const e of g.entities.values()) {

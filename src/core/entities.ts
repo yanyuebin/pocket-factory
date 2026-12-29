@@ -14,6 +14,7 @@ import {
   MODULE_SLOTS,
   MODULES,
   productivityAllowed,
+  RADAR,
   RECIPES,
   ROCKET_PART,
   SATELLITE_PACKS,
@@ -53,6 +54,10 @@ export interface Sim {
   /** Changes whenever beacon effects might have changed (layout, beacon modules or beacon power). */
   readonly beaconStamp: number;
   beaconsChanged(): void;
+  /** Keep the chunks around a powered radar charted. */
+  radarNearby(radar: Entity): void;
+  /** A radar finished scanning one distant chunk. */
+  radarScan(radar: Entity): void;
 }
 
 export type Status =
@@ -1721,6 +1726,33 @@ export class SteamEngine extends FluidMachine {
 /** Anything that feeds the electric network on demand. */
 export type PowerSource = Generator | SteamEngine;
 
+// ---------------------------------------------------------------- Radar
+
+/** Charts the map around it, and slowly scans further chunks while powered. */
+export class Radar extends Entity {
+  readonly type = 'radar';
+  /** Energy gathered towards scanning the next distant chunk (J). */
+  scan = 0;
+
+  override update(sim: Sim) {
+    const s = this.drawPower(RADAR.power);
+    if (s <= 0) return;
+    this.status = 'working';
+    if (sim.tick % 60 === this.id % 60) sim.radarNearby(this);
+    this.scan += (RADAR.power * s) / TPS;
+    if (this.scan >= RADAR.scanEnergy) {
+      this.scan -= RADAR.scanEnergy;
+      sim.radarScan(this);
+    }
+  }
+  override serialize() {
+    return { ...super.serialize(), scan: this.scan };
+  }
+  override load(d: Record<string, any>) {
+    this.scan = d.scan ?? 0;
+  }
+}
+
 // ---------------------------------------------------------------- Factory
 
 const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Dir) => Entity> = {
@@ -1762,6 +1794,7 @@ const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Di
   'offshore-pump': OffshorePump,
   boiler: Boiler,
   'steam-engine': SteamEngine,
+  radar: Radar,
 };
 
 export function createEntity(type: EntityType, id: number, x: number, y: number, dir: Dir): Entity {

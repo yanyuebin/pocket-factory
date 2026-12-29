@@ -23,7 +23,7 @@ import {
 } from '../core/entities';
 import type { Game } from '../core/game';
 import { hash2 } from '../core/noise';
-import { Terrain } from '../core/world';
+import { chunkKey, chunkOf, Terrain } from '../core/world';
 
 export const MIN_ZOOM = 12;
 export const MAX_ZOOM = 96;
@@ -317,8 +317,22 @@ export class Renderer {
     const ctx = this.ctx;
     const w = g.world;
     const detail = this.camera.zoom >= 20;
+    const chartMemo = new Map<number, boolean>();
+    const charted = (x: number, y: number) => {
+      const cx = chunkOf(x);
+      const cy = chunkOf(y);
+      const k = cx * 100003 + cy;
+      let v = chartMemo.get(k);
+      if (v === undefined) chartMemo.set(k, (v = g.charted.has(chunkKey(cx, cy))));
+      return v;
+    };
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
+        if (!charted(x, y)) {
+          ctx.fillStyle = '#0e0d0b';
+          ctx.fillRect(x, y, 1.02, 1.02);
+          continue;
+        }
         const h = hash2(x, y, 7);
         const ter = w.terrain(x, y);
         if (ter === Terrain.Water) {
@@ -375,6 +389,7 @@ export class Renderer {
     // Trees and rocks on top, so they can overlap their tile a little.
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
+        if (!charted(x, y)) continue;
         const t = w.obstacle(x, y);
         if (t !== null) this.drawObstacle(t, x, y);
       }
@@ -397,6 +412,21 @@ export class Renderer {
 
   private drawObstacle(t: Terrain, x: number, y: number) {
     const ctx = this.ctx;
+    if (t === Terrain.Cliff) {
+      ctx.fillStyle = '#4a3624';
+      ctx.fillRect(x, y, 1.02, 1.02);
+      ctx.fillStyle = '#6e5236';
+      ctx.fillRect(x, y, 1.02, 0.28);
+      ctx.strokeStyle = 'rgba(20,12,6,0.7)';
+      ctx.lineWidth = 0.05;
+      ctx.beginPath();
+      const a = hash2(x, y, 61);
+      ctx.moveTo(x + 0.2 + 0.3 * a, y + 0.3);
+      ctx.lineTo(x + 0.4 + 0.2 * a, y + 0.65);
+      ctx.lineTo(x + 0.3 + 0.4 * hash2(x, y, 67), y + 1);
+      ctx.stroke();
+      return;
+    }
     const jx = (hash2(x, y, 41) - 0.5) * 0.2;
     const jy = (hash2(x, y, 43) - 0.5) * 0.2;
     const cx = x + 0.5 + jx;
@@ -1013,6 +1043,29 @@ export class Renderer {
         }
         ctx.stroke();
         ctx.restore();
+        break;
+      }
+      case 'radar': {
+        this.box(e.x, e.y, s, '#3a4a3a', '#566a52');
+        ctx.save();
+        ctx.translate(e.x + 1.5, e.y + 1.5);
+        ctx.rotate(working ? tick * 0.05 : 0.6);
+        ctx.fillStyle = '#9ab09a';
+        ctx.beginPath();
+        ctx.ellipse(0, -0.25, 0.95, 0.4, 0, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#2a362a';
+        ctx.lineWidth = 0.08;
+        ctx.beginPath();
+        ctx.moveTo(0, -0.25);
+        ctx.lineTo(0, 0.5);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = '#2a362a';
+        ctx.beginPath();
+        ctx.arc(e.x + 1.5, e.y + 1.5, 0.2, 0, Math.PI * 2);
+        ctx.fill();
         break;
       }
       case 'beacon': {

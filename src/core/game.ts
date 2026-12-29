@@ -16,6 +16,8 @@ import {
   MODULES,
   OIL_CODE,
   OBSTACLE_SECONDS,
+  RADAR,
+  START_CHART_RADIUS,
   RECIPES,
   TECHS,
   TPS,
@@ -30,7 +32,7 @@ import type { Sim, Slot, Status } from './entities';
 import { Inventory } from './inventory';
 import { PowerSystem } from './power';
 import { ProductionStats } from './stats';
-import { OBSTACLE_LOOT, Terrain, World } from './world';
+import { chunkKey, chunkOf, OBSTACLE_LOOT, Terrain, World } from './world';
 
 export interface CraftJob {
   recipe: string;
@@ -167,6 +169,7 @@ export class Game implements Sim {
 
   constructor(readonly seed: number) {
     this.world = new World(seed);
+    this.chartArea(0, 0, START_CHART_RADIUS);
   }
 
   static create(seed = (Math.random() * 2 ** 31) | 0): Game {
@@ -287,6 +290,50 @@ export class Game implements Sim {
 
   isResearched(id: string): boolean {
     return this.researched.has(id);
+  }
+
+  // ------------------------------------------------------------ map charting
+
+  /** Explored chunks ("cx,cy"). Only charted land is shown and can be built on. */
+  readonly charted = new Set<string>();
+
+  isCharted(x: number, y: number): boolean {
+    return this.charted.has(chunkKey(chunkOf(x), chunkOf(y)));
+  }
+
+  /** Chart every chunk within Chebyshev radius `r` of chunk (cx, cy). */
+  chartArea(cx: number, cy: number, r: number) {
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) this.charted.add(chunkKey(cx + dx, cy + dy));
+  }
+
+  private radarChunk(radar: Entity): [number, number] {
+    return [chunkOf(radar.x + 1), chunkOf(radar.y + 1)];
+  }
+
+  radarNearby(radar: Entity) {
+    const [cx, cy] = this.radarChunk(radar);
+    this.chartArea(cx, cy, RADAR.nearby);
+  }
+
+  /** Chart the nearest uncharted chunk within radar range. Returns false when everything in range is charted. */
+  radarScan(radar: Entity): boolean {
+    const [cx, cy] = this.radarChunk(radar);
+    for (let d = 1; d <= RADAR.range; d++) {
+      for (let k = -d; k <= d; k++) {
+        for (const [x, y] of [
+          [cx + k, cy - d],
+          [cx + k, cy + d],
+          [cx - d, cy + k],
+          [cx + d, cy + k],
+        ]) {
+          const key = chunkKey(x, y);
+          if (this.charted.has(key)) continue;
+          this.charted.add(key);
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** Daylight 0..1 (drives solar output and the night overlay). */
@@ -412,11 +459,21 @@ export class Game implements Sim {
     const def = ENTITIES[type];
     const size = def.size;
     if (needItem && this.player.count(type) < 1) return `背包里没有${ITEMS[type].name}`;
+    for (const [cx, cy] of [
+      [x, y],
+      [x + size - 1, y + size - 1],
+      [x + size - 1, y],
+      [x, y + size - 1],
+    ]) {
+      if (!this.isCharted(cx, cy)) return '这里还没探索（建雷达来扩大地图）';
+    }
     for (let dy = 0; dy < size; dy++) {
       for (let dx = 0; dx < size; dx++) {
         if (this.entityAt(x + dx, y + dy)) return '位置被占用';
         if (this.world.isWater(x + dx, y + dy)) return '不能建在水上';
-        if (this.world.obstacle(x + dx, y + dy) !== null) return '有树或石头挡住（用 ✋ 点击清除，或用 ⬚ 框拆）';
+        const ob = this.world.obstacle(x + dx, y + dy);
+        if (ob === Terrain.Cliff) return '悬崖挡住（需要悬崖炸药炸开）';
+        if (ob !== null) return '有树或石头挡住（用 ✋ 点击清除，或用 ⬚ 框拆）';
       }
     }
     if (type === 'offshore-pump' && this.pumpDir(x, y) === null) return '抽水机必须紧挨水边';
@@ -561,10 +618,17 @@ export class Game implements Sim {
     return { removed, failed, cleared };
   }
 
-  /** Clear a tree/rock into the backpack. Refuses when its drops don't fit. */
+  /** Clear a tree/rock into the backpack (refuses when its drops don't fit), or blast a cliff with an explosive. */
   clearObstacle(x: number, y: number): boolean {
     const t = this.world.obstacle(x, y);
     if (t === null) return false;
+    if (t === Terrain.Cliff) {
+      if (this.player.count('cliff-explosives') < 1) return false;
+      this.player.remove('cliff-explosives', 1);
+      this.recordConsumed('cliff-explosives', 1);
+      this.world.blastCliffs(x, y);
+      return true;
+    }
     const loot = OBSTACLE_LOOT[t];
     if (!this.player.canAddAll(loot)) return false;
     this.world.clearObstacle(x, y);
@@ -785,6 +849,7 @@ export class Game implements Sim {
   /** Queue a planned building. Returns false if the spot is blocked or already built. */
   placeGhost(gh: BpEntity): boolean {
     const size = ENTITIES[gh.type].size;
+    if (!this.isCharted(gh.x, gh.y) || !this.isCharted(gh.x + size - 1, gh.y + size - 1)) return false;
     const existing = this.entityAt(gh.x, gh.y);
     if (existing && existing.type === gh.type && existing.x === gh.x && existing.y === gh.y) return false;
     for (let dy = 0; dy < size; dy++) {
@@ -857,9 +922,16 @@ export class Game implements Sim {
   private buildGhosts(): boolean {
     for (const gh of this.ghosts) {
       if (this.player.count(gh.type) < 1) continue;
-      // The drone clears trees/rocks in the way first.
+      // The drone clears trees/rocks (and blasts cliffs if it has explosives) in the way first.
       const size = ENTITIES[gh.type].size;
-      for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) this.clearObstacle(gh.x + dx, gh.y + dy);
+      let blocked = false;
+      for (let dy = 0; dy < size; dy++) {
+        for (let dx = 0; dx < size; dx++) {
+          this.clearObstacle(gh.x + dx, gh.y + dy);
+          if (this.world.obstacle(gh.x + dx, gh.y + dy) !== null) blocked = true;
+        }
+      }
+      if (blocked) continue;
       this.removeGhost(gh);
       const e = this.place(gh.type, gh.x, gh.y, gh.dir, true, gh.mode);
       if (typeof e === 'string') {
@@ -1026,7 +1098,14 @@ export class Game implements Sim {
   }
 
   setManualMine(x: number, y: number): boolean {
-    if (this.world.obstacle(x, y) !== null) {
+    if (!this.isCharted(x, y)) return false;
+    const ob = this.world.obstacle(x, y);
+    if (ob === Terrain.Cliff) {
+      if (this.clearObstacle(x, y)) this.events.push('💥 悬崖已炸开');
+      else this.events.push('悬崖需要用悬崖炸药炸开（研究“悬崖炸药”）');
+      return false;
+    }
+    if (ob !== null) {
       this.manual = { x, y, progress: 0 };
       return true;
     }

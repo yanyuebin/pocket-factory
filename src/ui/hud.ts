@@ -13,6 +13,7 @@ import {
   MODULES,
   BEACON,
   POLE_SPECS,
+  RADAR,
   productivityAllowed,
   RECIPES,
   ROCKET_PART,
@@ -43,6 +44,7 @@ import {
   Beacon,
   Boiler,
   OffshorePump,
+  Radar,
   SteamEngine,
   STATUS_TEXT,
 } from '../core/entities';
@@ -109,6 +111,8 @@ export interface HudActions {
   newGame(): void;
   /** Center the camera on a world position. */
   focus(x: number, y: number): void;
+  /** Open the full-screen map. */
+  openMap(): void;
 }
 
 const DIR_NAMES = ['↑', '→', '↓', '←'];
@@ -152,6 +156,7 @@ const TOOL_LABEL: Record<EntityType, string> = {
   'offshore-pump': '抽水机',
   boiler: '锅炉',
   'steam-engine': '蒸汽机',
+  radar: '雷达',
 };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -233,6 +238,14 @@ export class Hud {
   }
 
   // ------------------------------------------------------------------ public
+
+  /** Show/hide the corner minimap. Returns the new state. */
+  toggleMinimap(): boolean {
+    this.showMinimap = !this.showMinimap;
+    this.minimapCanvas.hidden = !this.showMinimap;
+    localStorage.setItem('pf-minimap', this.showMinimap ? '1' : '0');
+    return this.showMinimap;
+  }
 
   toast(msg: string) {
     const el = document.createElement('div');
@@ -559,6 +572,10 @@ export class Hud {
       g.manual = null;
       return;
     }
+    if (!g.isCharted(tx, ty)) {
+      this.toast('这里还没探索（建雷达来扩大地图）');
+      return;
+    }
     if (g.setManualMine(tx, ty)) {
       const ob = g.world.obstacle(tx, ty);
       this.toast(ob !== null ? `开始清除${OBSTACLE_NAME[ob]}` : `开始手动采集 ${ITEMS[g.world.resourceItem(tx, ty)!].name}`);
@@ -743,11 +760,10 @@ export class Hud {
         this.selected = null;
         this.overlay.selected = null;
         break;
-      case 'toggle-minimap':
-        this.showMinimap = !this.showMinimap;
-        this.minimapCanvas.hidden = !this.showMinimap;
-        localStorage.setItem('pf-minimap', this.showMinimap ? '1' : '0');
-        break;
+      case 'open-map':
+        this.closePanel();
+        this.actions.openMap();
+        return;
       case 'stats-window':
         this.statsWindow = Number(data.n);
         break;
@@ -916,7 +932,7 @@ export class Hud {
              <span class="dim">${count}</span></div>
              <div class="bar" data-bar="goal"><i></i></div></div>`;
     }
-    return `${goal}<button class="round" data-act="toggle-minimap" aria-label="小地图">🗺</button><button class="round" data-act="open-stats" aria-label="统计">📊</button><button class="round" data-act="open-menu" aria-label="菜单">☰</button>`;
+    return `${goal}<button class="round" data-act="open-map" aria-label="地图">🗺</button><button class="round" data-act="open-stats" aria-label="统计">📊</button><button class="round" data-act="open-menu" aria-label="菜单">☰</button>`;
   }
 
   private renderStatus(g: Game): string {
@@ -1161,6 +1177,8 @@ export class Hud {
         <li>单指拖动平移，双指捏合缩放。</li>
         <li>✋ 手：点矿开始手动采集，点树/石头清除（得到木材/石头/煤），点机器查看详情、加燃料、取产物。</li>
         <li>♨️ 蒸汽发电：抽水机放在水边，锅炉紧挨抽水机，蒸汽机紧挨锅炉（可串联），再用电线杆接入电网。1 台锅炉供 2 台蒸汽机。</li>
+        <li>📡 地图：只有探索过的区域能看到和建造。雷达通电后会持续探索周围，并慢慢扫描更远的地方；点 🗺 打开大地图，点一下就能跳过去。</li>
+        <li>💥 悬崖：不能手动清除，研究“悬崖炸药”后，背包里有炸药时点悬崖或用 ⬚ 框选即可炸开。</li>
         <li>选中传送带/机械臂后，单指拖动可连续铺设，传送带会按拖动方向自动转弯。</li>
         <li>点击同类建筑可旋转；⟳ 设置放置方向。机械臂从背后抓取、放到箭头所指的前方。</li>
         <li>采矿机必须放在矿上，产物从黄色箭头一侧输出，可直接输出到熔炉或传送带。</li>
@@ -1274,6 +1292,10 @@ export class Hud {
         <div class="dim">当前输出 ${watts(e.output)} / 最大 ${watts(STEAM.enginePower)}。从紧挨着的锅炉或其它蒸汽机取蒸汽，用电线杆接入电网。</div>`;
     } else if (e instanceof OffshorePump) {
       body += `<div class="dim">${e.status === 'no-water' ? '⚠️ 没有朝向水面，请旋转' : `抽水 ${STEAM.pumpRate}/秒，不用电`}。紧挨着的锅炉会自动取水（1 台抽水机够 20 台锅炉）。</div>`;
+    } else if (e instanceof Radar) {
+      const side = (2 * RADAR.nearby + 1) * 32;
+      body += `<div class="label">远程扫描下一个区块 ${Math.floor((e.scan / RADAR.scanEnergy) * 100)}%</div>
+        <div class="dim">通电时持续探索周围 ${side}x${side} 格，并逐个扫描 ${RADAR.range} 个区块（约 ${RADAR.range * 32} 格）以内的未知区域，由近到远。已探索 ${g.charted.size} 个区块，点 🗺 查看地图。</div>`;
     }
     if (e instanceof MiningDrill) {
       const [ox, oy] = e.outputTile();

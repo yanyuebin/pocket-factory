@@ -3,6 +3,7 @@ import { BALANCE, TPS } from './core/data';
 import { Game } from './core/game';
 import { deserialize, loadFromStorage, SAVE_KEY, saveToStorage } from './core/save';
 import { Input } from './input/input';
+import { BigMap } from './render/bigmap';
 import { Minimap } from './render/minimap';
 import { Renderer } from './render/renderer';
 import { Hud } from './ui/hud';
@@ -58,6 +59,9 @@ const hud = new Hud(hudRoot, () => game, {
     renderer.camera.x = x;
     renderer.camera.y = y;
   },
+  openMap() {
+    bigmap.open();
+  },
   newGame() {
     localStorage.removeItem(SAVE_KEY);
     game = Game.create();
@@ -73,6 +77,11 @@ const hud = new Hud(hudRoot, () => game, {
 new Input(canvas, renderer.camera, hud.handlers);
 const minimap = new Minimap(hud.minimapCanvas, () => game, renderer.camera);
 let lastMinimap = 0;
+let lastBigmap = 0;
+const bigmap = new BigMap(hudRoot, () => game, renderer.camera, {
+  toggleMinimap: () => hud.toggleMinimap(),
+  minimapOn: () => hud.showMinimap,
+});
 
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).pf = { get game() { return game; }, renderer, hud };
@@ -110,8 +119,12 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'r' || e.key === 'R') hud.rotateTool();
   else if (e.key === 'Escape' || e.key === 'q') {
+    bigmap.close();
     hud.setTool({ kind: 'hand' });
     hud.closePanel();
+  } else if (e.key === 'm' || e.key === 'M') {
+    if (bigmap.isOpen) bigmap.close();
+    else bigmap.open();
   } else if (e.key === 'x' || e.key === 'Delete') hud.setTool({ kind: 'delete' });
   else if (/^[1-6]$/.test(e.key)) {
     const types = ['belt', 'inserter', 'burner-drill', 'furnace', 'chest', 'assembler'] as const;
@@ -167,6 +180,10 @@ function frame(now: number) {
   if (hud.showMinimap && now - lastMinimap > 400) {
     lastMinimap = now;
     minimap.draw();
+  }
+  if (bigmap.isOpen && now - lastBigmap > 1000) {
+    lastBigmap = now;
+    bigmap.draw();
   }
   requestAnimationFrame(frame);
 }
