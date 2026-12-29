@@ -3,9 +3,32 @@ import { fbm, hash2, valueNoise } from './noise';
 
 export const CHUNK = 32;
 
+/** Terrain on top of the ground. */
+export const Terrain = {
+  Land: 0,
+  Water: 1,
+  Tree: 2,
+  Rock: 3,
+  HugeRock: 4,
+} as const;
+export type Terrain = (typeof Terrain)[keyof typeof Terrain];
+
+/** Items dropped when clearing an obstacle. */
+export const OBSTACLE_LOOT: Record<number, Record<string, number>> = {
+  [Terrain.Tree]: { wood: 4 },
+  [Terrain.Rock]: { stone: 20 },
+  [Terrain.HugeRock]: { stone: 24, coal: 24 },
+};
+export const OBSTACLE_NAME: Record<number, string> = {
+  [Terrain.Tree]: '树',
+  [Terrain.Rock]: '石头',
+  [Terrain.HugeRock]: '巨石',
+};
+
 interface Chunk {
   types: Uint8Array;
   amounts: Uint32Array;
+  terrain: Uint8Array;
 }
 
 interface StarterPatch {
@@ -34,6 +57,10 @@ const STARTER_OIL: [number, number][] = [
   [3, -20],
 ];
 const OIL_AMOUNT = 50000;
+/** Guaranteed fresh-water lake near spawn (for offshore pumps). */
+const STARTER_LAKE = { x: -15, y: 3, r: 3.5 };
+/** No trees or rocks this close to spawn (covers the starter patches and oil field). */
+const CLEAR_RADIUS = 30;
 
 export const tileKey = (x: number, y: number) => `${x},${y}`;
 
@@ -41,8 +68,27 @@ export class World {
   private chunks = new Map<string, Chunk>();
   /** Remaining amount for every tile that has been mined, keyed by "x,y". */
   readonly modified = new Map<string, number>();
+  /** Tiles forced to plain land: obstacles cleared by the player, or tiles under buildings from older saves. */
+  readonly cleared = new Set<string>();
 
   constructor(readonly seed: number) {}
+
+  /** Natural terrain of a tile (before clearing). Water hides any resource underneath. */
+  generateTerrain(x: number, y: number, resource: number): Terrain {
+    const lx = x - STARTER_LAKE.x;
+    const ly = y - STARTER_LAKE.y;
+    const lr = STARTER_LAKE.r * (0.75 + 0.5 * valueNoise(x / 3, y / 3, this.seed + 4041));
+    if (lx * lx + ly * ly < lr * lr) return Terrain.Water;
+    const dist = Math.sqrt(x * x + y * y);
+    if (dist >= STARTER_RADIUS && fbm(x / 34 + 9000, y / 34, this.seed + 4242, 3) > 0.7) return Terrain.Water;
+    if (resource || dist < CLEAR_RADIUS) return Terrain.Land;
+    const h = hash2(x, y, this.seed + 57);
+    if (h < 0.0015) return Terrain.HugeRock;
+    if (h < 0.006) return Terrain.Rock;
+    const forest = fbm(x / 18 - 3000, y / 18, this.seed + 3131, 3);
+    if ((forest > 0.6 && h < 0.3) || h < 0.012) return Terrain.Tree;
+    return Terrain.Land;
+  }
 
   /** Generate the natural (unmined) resource of a tile. */
   generateTile(x: number, y: number): [code: number, amount: number] {
@@ -78,18 +124,22 @@ export class World {
     const key = `${cx},${cy}`;
     let c = this.chunks.get(key);
     if (c) return c;
-    c = { types: new Uint8Array(CHUNK * CHUNK), amounts: new Uint32Array(CHUNK * CHUNK) };
+    c = { types: new Uint8Array(CHUNK * CHUNK), amounts: new Uint32Array(CHUNK * CHUNK), terrain: new Uint8Array(CHUNK * CHUNK) };
     for (let ly = 0; ly < CHUNK; ly++) {
       for (let lx = 0; lx < CHUNK; lx++) {
         const x = cx * CHUNK + lx;
         const y = cy * CHUNK + ly;
         let [code, amount] = this.generateTile(x, y);
-        const m = this.modified.get(tileKey(x, y));
+        const key = tileKey(x, y);
+        const terrain = this.cleared.has(key) ? Terrain.Land : this.generateTerrain(x, y, code);
+        if (terrain === Terrain.Water) code = 0;
+        const m = this.modified.get(key);
         if (m !== undefined) amount = m;
         if (amount <= 0) code = 0;
         const i = ly * CHUNK + lx;
         c.types[i] = code;
         c.amounts[i] = code ? amount : 0;
+        c.terrain[i] = terrain;
       }
     }
     this.chunks.set(key, c);
@@ -127,6 +177,38 @@ export class World {
     return RESOURCE_ITEMS[this.resourceCode(x, y)];
   }
 
+  terrain(x: number, y: number): Terrain {
+    const [c, i] = this.locate(x, y);
+    return c.terrain[i] as Terrain;
+  }
+
+  isWater(x: number, y: number): boolean {
+    return this.terrain(x, y) === Terrain.Water;
+  }
+
+  /** Tree or rock on the tile (blocks building until cleared). */
+  obstacle(x: number, y: number): Terrain | null {
+    const t = this.terrain(x, y);
+    return t >= Terrain.Tree ? t : null;
+  }
+
+  /** Remove a tree/rock. Returns what it drops, or null if there was none. */
+  clearObstacle(x: number, y: number): Record<string, number> | null {
+    const [c, i] = this.locate(x, y);
+    const t = c.terrain[i];
+    if (t < Terrain.Tree) return null;
+    c.terrain[i] = Terrain.Land;
+    this.cleared.add(tileKey(x, y));
+    return OBSTACLE_LOOT[t];
+  }
+
+  /** Force tiles to plain land (restoring any resource water was hiding). Must be called before chunks are generated. */
+  loadCleared(keys: Iterable<string>) {
+    for (const k of keys) this.cleared.add(k);
+    this.chunks.clear();
+    this.lastChunk = null;
+  }
+
   /** Mine one unit from a tile. Returns the mined item id or null. */
   mine(x: number, y: number): string | null {
     const [c, i] = this.locate(x, y);
@@ -143,6 +225,7 @@ export class World {
     this.chunks.clear();
     this.lastChunk = null;
     this.modified.clear();
+    this.cleared.clear();
     for (const [k, v] of entries) this.modified.set(k, v);
   }
 }

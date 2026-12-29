@@ -6,6 +6,7 @@ import {
   Assembler,
   Beacon,
   Belt,
+  Boiler,
   BurnerDrill,
   Entity,
   Furnace,
@@ -13,13 +14,16 @@ import {
   Inserter,
   Lab,
   MiningDrill,
+  OffshorePump,
   RocketSilo,
   SolarPanel,
   Splitter,
+  SteamEngine,
   Underground,
 } from '../core/entities';
 import type { Game } from '../core/game';
 import { hash2 } from '../core/noise';
+import { Terrain } from '../core/world';
 
 export const MIN_ZOOM = 12;
 export const MAX_ZOOM = 96;
@@ -316,6 +320,21 @@ export class Renderer {
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
         const h = hash2(x, y, 7);
+        const ter = w.terrain(x, y);
+        if (ter === Terrain.Water) {
+          ctx.fillStyle = '#1d4767';
+          ctx.fillRect(x, y, 1.02, 1.02);
+          if (detail && h > 0.6) {
+            const phase = (g.tick * 0.02 + h * 6) % (Math.PI * 2);
+            ctx.strokeStyle = `rgba(150,200,240,${(0.15 + 0.12 * Math.sin(phase)).toFixed(2)})`;
+            ctx.lineWidth = 0.05;
+            ctx.beginPath();
+            ctx.moveTo(x + 0.2, y + 0.5);
+            ctx.quadraticCurveTo(x + 0.5, y + 0.35, x + 0.8, y + 0.5);
+            ctx.stroke();
+          }
+          continue;
+        }
         const code = w.resourceCode(x, y);
         if (code === OIL_CODE) {
           // Oil well: dark stain with a ring so single tiles are easy to spot.
@@ -353,6 +372,13 @@ export class Renderer {
         }
       }
     }
+    // Trees and rocks on top, so they can overlap their tile a little.
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const t = w.obstacle(x, y);
+        if (t !== null) this.drawObstacle(t, x, y);
+      }
+    }
     if (this.camera.zoom >= 28) {
       ctx.strokeStyle = 'rgba(0,0,0,0.18)';
       ctx.lineWidth = 0.03;
@@ -366,6 +392,56 @@ export class Renderer {
         ctx.lineTo(x1, y);
       }
       ctx.stroke();
+    }
+  }
+
+  private drawObstacle(t: Terrain, x: number, y: number) {
+    const ctx = this.ctx;
+    const jx = (hash2(x, y, 41) - 0.5) * 0.2;
+    const jy = (hash2(x, y, 43) - 0.5) * 0.2;
+    const cx = x + 0.5 + jx;
+    const cy = y + 0.5 + jy;
+    if (t === Terrain.Tree) {
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath();
+      ctx.ellipse(cx + 0.08, cy + 0.12, 0.42, 0.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5a3d22';
+      ctx.fillRect(cx - 0.06, cy, 0.12, 0.38);
+      const shade = hash2(x, y, 47);
+      ctx.fillStyle = shade > 0.5 ? '#2f5a2a' : '#3a6a30';
+      ctx.beginPath();
+      ctx.arc(cx, cy - 0.14, 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(140,200,110,0.35)';
+      ctx.beginPath();
+      ctx.arc(cx - 0.1, cy - 0.24, 0.14, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    const r = t === Terrain.HugeRock ? 0.5 : 0.36;
+    ctx.fillStyle = t === Terrain.HugeRock ? '#6e6a66' : '#7d7870';
+    ctx.beginPath();
+    for (let k = 0; k < 7; k++) {
+      const a = (k / 7) * Math.PI * 2;
+      const rr = r * (0.8 + 0.3 * hash2(x * 7 + k, y, 53));
+      const px = cx + Math.cos(a) * rr;
+      const py = cy + Math.sin(a) * rr * 0.8;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.3, cy - r * 0.3, r * 0.3, 0, Math.PI * 2);
+    ctx.fill();
+    if (t === Terrain.HugeRock) {
+      ctx.fillStyle = '#1d1d1f';
+      ctx.beginPath();
+      ctx.arc(cx + r * 0.25, cy + r * 0.15, 0.08, 0, Math.PI * 2);
+      ctx.arc(cx - r * 0.1, cy + r * 0.3, 0.06, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
@@ -881,6 +957,62 @@ export class Renderer {
         ctx.fill();
         ctx.fillStyle = '#4dd2ff';
         ctx.fillRect(e.x + 0.6, e.y + 2.45, 1.8 * lab.progress, 0.12);
+        break;
+      }
+      case 'offshore-pump': {
+        const p = e as OffshorePump;
+        ctx.save();
+        ctx.translate(e.x + 0.5, e.y + 0.5);
+        ctx.rotate((p.dir * Math.PI) / 2);
+        ctx.fillStyle = '#4a7a98';
+        ctx.fillRect(-0.12, -0.75, 0.24, 0.5); // intake reaching into the water
+        ctx.fillStyle = '#d0a030';
+        ctx.fillRect(-0.38, -0.3, 0.76, 0.7);
+        ctx.fillStyle = '#7a5a18';
+        ctx.fillRect(-0.24, -0.12, 0.48, 0.34);
+        ctx.restore();
+        break;
+      }
+      case 'boiler': {
+        const b = e as Boiler;
+        this.box(e.x, e.y, s, '#5a3a28', '#7e5236');
+        ctx.fillStyle = '#2a1a12';
+        ctx.fillRect(e.x + 0.55, e.y + 0.95, 0.9, 0.7);
+        if (working) {
+          const flick = 0.6 + 0.4 * Math.sin(tick * 0.4 + e.id);
+          ctx.fillStyle = `rgba(255,150,40,${flick.toFixed(2)})`;
+          ctx.fillRect(e.x + 0.62, e.y + 1.05, 0.76, 0.5);
+        }
+        ctx.fillStyle = '#9aa4ae';
+        ctx.fillRect(e.x + 0.85, e.y + 0.15, 0.3, 0.55); // chimney
+        if (b.steam > 1) {
+          const puff = (tick * 0.03 + e.id) % 1;
+          ctx.fillStyle = `rgba(230,230,235,${(0.5 * (1 - puff)).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(e.x + 1 + puff * 0.2, e.y + 0.1 - puff * 0.4, 0.12 + puff * 0.18, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 'steam-engine': {
+        const se = e as SteamEngine;
+        this.box(e.x, e.y, s, '#4e5048', '#6c7064');
+        ctx.fillStyle = '#3a3c36';
+        ctx.fillRect(e.x + 0.3, e.y + 1.2, 2.4, 0.6); // piston housing
+        ctx.save();
+        ctx.translate(e.x + 1.5, e.y + 1.5);
+        ctx.rotate(se.output > 0 ? tick * 0.15 * Math.min(1, se.output / 300e3) : 0);
+        ctx.strokeStyle = '#c8c0a0';
+        ctx.lineWidth = 0.1;
+        ctx.beginPath();
+        ctx.arc(0, 0, 0.7, 0, Math.PI * 2);
+        for (let k = 0; k < 4; k++) {
+          const a = (k * Math.PI) / 2;
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(a) * 0.7, Math.sin(a) * 0.7);
+        }
+        ctx.stroke();
+        ctx.restore();
         break;
       }
       case 'beacon': {

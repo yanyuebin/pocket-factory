@@ -5,9 +5,29 @@ import type { EntityType } from './data';
 import { restoreEntity, RocketSilo } from './entities';
 import { Game } from './game';
 import type { CraftJob, ManualMine } from './game';
+import { tileKey } from './world';
 
 export const SAVE_VERSION = 1;
 export const SAVE_KEY = 'pocket-factory-save-v1';
+/** Bumped when world generation adds terrain that could land under existing buildings. */
+export const WORLD_VERSION = 2;
+
+/**
+ * Tiles that must stay plain land when an older save meets the new terrain generator:
+ * every building footprint plus drill mining areas, so nothing ends up in a lake or a forest.
+ */
+function legacyLandTiles(entities: Record<string, unknown>[]): string[] {
+  const keys: string[] = [];
+  for (const raw of entities) {
+    const d = raw as { type: EntityType; x: number; y: number };
+    const def = ENTITIES[d.type];
+    if (!def) continue;
+    const area = Math.max(def.size, def.miningArea ?? 0);
+    const off = (area - def.size) / 2;
+    for (let dy = 0; dy < area; dy++) for (let dx = 0; dx < area; dx++) keys.push(tileKey(d.x - off + dx, d.y - off + dy));
+  }
+  return keys;
+}
 
 export interface SaveData {
   version: number;
@@ -21,6 +41,9 @@ export interface SaveData {
   produced: Record<string, number>;
   entities: Record<string, unknown>[];
   mined: [string, number][];
+  /** 2+: world has water/trees/rocks. Older saves get the tiles under their buildings forced to land. */
+  worldVersion?: number;
+  cleared?: string[];
   researched?: string[];
   researchUnits?: Record<string, number>;
   techLevels?: Record<string, number>;
@@ -48,6 +71,8 @@ export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
     produced: g.produced,
     entities: [...g.entities.values()].map((e) => e.serialize()),
     mined: [...g.world.modified.entries()],
+    worldVersion: WORLD_VERSION,
+    cleared: [...g.world.cleared],
     researched: [...g.researched],
     researchUnits: g.researchUnits,
     techLevels: g.techLevels,
@@ -67,6 +92,8 @@ export function deserialize(data: SaveData): Game {
   if (data.version !== SAVE_VERSION) throw new Error(`Unsupported save version ${data.version}`);
   const g = new Game(data.seed);
   g.world.loadModified(data.mined ?? []);
+  g.world.loadCleared(data.cleared ?? []);
+  if ((data.worldVersion ?? 1) < WORLD_VERSION) g.world.loadCleared(legacyLandTiles(data.entities ?? []));
   g.tick = data.tick ?? 0;
   g.player.load(data.player);
   g.craftQueue = data.craftQueue ?? [];

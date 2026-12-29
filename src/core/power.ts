@@ -1,5 +1,5 @@
 import { ENTITIES, POLE_SPECS, SOLAR } from './data';
-import type { Accumulator, Entity, Generator } from './entities';
+import type { Accumulator, Entity, PowerSource } from './entities';
 
 /** One connected electric network. Consumers see last tick's satisfaction (one-tick lag). */
 export class PowerNet {
@@ -15,7 +15,7 @@ export class PowerNet {
   /** Accumulator flow last tick: positive = charging, negative = discharging (W). */
   storageFlow = 0;
   readonly poles: Entity[] = [];
-  readonly generators: Generator[] = [];
+  readonly generators: PowerSource[] = [];
   readonly solars: Entity[] = [];
   readonly accumulators: Accumulator[] = [];
   readonly consumers: Entity[] = [];
@@ -98,7 +98,7 @@ export class PowerSystem {
       if (!pole) continue;
       const net = pole.net!;
       e.net = net;
-      if (e.type === 'generator') net.generators.push(e as Generator);
+      if (e.type === 'generator' || e.type === 'steam-engine') net.generators.push(e as PowerSource);
       else if (e.type === 'solar-panel') net.solars.push(e);
       else if (e.type === 'accumulator') net.accumulators.push(e as Accumulator);
       else net.consumers.push(e);

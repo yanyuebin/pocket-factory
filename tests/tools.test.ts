@@ -24,7 +24,7 @@ describe('deconstruction planner', () => {
     put(g, 'assembler', 1, 2); // partly inside the box
     put(g, 'belt', 9, 9); // outside
     g.placeGhost({ type: 'chest', x: 0, y: 1, dir: 0 });
-    expect(g.deconstructArea(2, 2, 0, 0)).toEqual({ removed: 4, failed: 0 });
+    expect(g.deconstructArea(2, 2, 0, 0)).toEqual({ removed: 4, failed: 0, cleared: 0 });
     expect(g.ghosts).toEqual([]);
     expect(g.entities.size).toBe(1);
     expect(g.player.toJSON()).toEqual({ belt: 2, chest: 1, coal: 1, assembler: 1 });

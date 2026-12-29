@@ -38,7 +38,10 @@ export type EntityType =
   | 'refinery'
   | 'chemical-plant'
   | 'rocket-silo'
-  | 'beacon';
+  | 'beacon'
+  | 'offshore-pump'
+  | 'boiler'
+  | 'steam-engine';
 
 /** Belt-like tiers: speed in tiles/second and underground range. */
 export const BELT_TIERS: Record<string, { speed: number; range: number; color: string }> = {
@@ -95,6 +98,7 @@ export interface ItemDef {
 
 const ITEM_LIST: ItemDef[] = [
   { id: 'coal', name: '煤', short: '煤', color: '#1d1d1f', stack: 50, shape: 'ore', fuel: 4e6 },
+  { id: 'wood', name: '木材', short: '木', color: '#9a6a3a', stack: 100, shape: 'part', fuel: 2e6 },
   { id: 'stone', name: '石头', short: '石', color: '#a39274', stack: 50, shape: 'ore' },
   { id: 'iron-ore', name: '铁矿', short: '铁', color: '#6d8aa0', stack: 50, shape: 'ore' },
   { id: 'copper-ore', name: '铜矿', short: '铜', color: '#c8723d', stack: 50, shape: 'ore' },
@@ -168,6 +172,9 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'chemical-plant', name: '化工厂', short: '化', color: '#4a8a6a', stack: 10, shape: 'building', place: 'chemical-plant' },
   { id: 'rocket-silo', name: '火箭发射井', short: '井', color: '#5a5a6a', stack: 1, shape: 'building', place: 'rocket-silo' },
   { id: 'beacon', name: '插件塔', short: '塔', color: '#6a5ad0', stack: 10, shape: 'building', place: 'beacon' },
+  { id: 'offshore-pump', name: '抽水机', short: '泵', color: '#3a8ac0', stack: 20, shape: 'building', place: 'offshore-pump' },
+  { id: 'boiler', name: '锅炉', short: '锅', color: '#a0603a', stack: 50, shape: 'building', place: 'boiler' },
+  { id: 'steam-engine', name: '蒸汽机', short: '蒸', color: '#8a8a70', stack: 10, shape: 'building', place: 'steam-engine' },
 ];
 
 export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((d) => [d.id, d]));
@@ -233,6 +240,9 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
   'chemical-plant': { type: 'chemical-plant', name: '化工厂', size: 3, rotatable: false, power: 'consumer' },
   'rocket-silo': { type: 'rocket-silo', name: '火箭发射井', size: 5, rotatable: false, power: 'consumer' },
   beacon: { type: 'beacon', name: '插件塔', size: 3, rotatable: false, power: 'consumer' },
+  'offshore-pump': { type: 'offshore-pump', name: '抽水机', size: 1, rotatable: true },
+  boiler: { type: 'boiler', name: '锅炉', size: 2, rotatable: false },
+  'steam-engine': { type: 'steam-engine', name: '蒸汽机', size: 3, rotatable: false, power: 'producer' },
 };
 
 export const BUILD_ORDER: EntityType[] = [
@@ -259,6 +269,9 @@ export const BUILD_ORDER: EntityType[] = [
   'assembler-2',
   'assembler-3',
   'generator',
+  'offshore-pump',
+  'boiler',
+  'steam-engine',
   'solar-panel',
   'accumulator',
   'pole',
@@ -324,6 +337,9 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('assembler', '组装机', 'craft', 0.5, { circuit: 3, 'iron-gear': 5, 'iron-plate': 9 }, { assembler: 1 }),
     R('assembler-2', '组装机 2', 'craft', 0.5, { 'steel-plate': 2, circuit: 3, 'iron-gear': 5, assembler: 1 }, { 'assembler-2': 1 }),
     R('generator', '燃煤发电机', 'craft', 2, { 'iron-gear': 8, 'iron-plate': 10, furnace: 1 }, { generator: 1 }),
+    R('offshore-pump', '抽水机', 'craft', 0.5, { circuit: 2, 'iron-gear': 1, 'iron-plate': 1 }, { 'offshore-pump': 1 }),
+    R('boiler', '锅炉', 'craft', 0.5, { furnace: 1, 'iron-plate': 4 }, { boiler: 1 }),
+    R('steam-engine', '蒸汽机', 'craft', 0.5, { 'iron-gear': 8, 'iron-plate': 15 }, { 'steam-engine': 1 }),
     R('pole', '电线杆', 'craft', 0.5, { 'copper-cable': 2, 'iron-plate': 1 }, { pole: 2 }),
     R('lab', '研究中心', 'craft', 2, { circuit: 10, 'iron-gear': 10, belt: 4 }, { lab: 1 }),
     // ---- Endgame (oil, chemical science, rocket)
@@ -364,6 +380,7 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
 export const DEFAULT_RECIPES: readonly string[] = [
   'iron-plate', 'copper-plate', 'stone-brick', 'iron-gear', 'copper-cable', 'circuit', 'red-science',
   'belt', 'inserter', 'chest', 'furnace', 'burner-drill', 'assembler', 'generator', 'pole', 'lab',
+  'offshore-pump', 'boiler', 'steam-engine',
 ];
 
 export const SMELT_BY_INPUT: Record<string, Recipe> = Object.fromEntries(
@@ -602,6 +619,22 @@ export function productivityAllowed(recipeId: string | null): boolean {
 
 /** Space science packs returned by a rocket launched with a satellite. */
 export const SATELLITE_PACKS = 1000;
+
+/**
+ * Steam power, in Factorio's fluid units: one pump feeds 20 boilers, one boiler feeds 2 engines.
+ * Fluids flow directly between touching buildings (pump → boiler ↔ boiler, boiler → engine ↔ engine).
+ */
+export const STEAM = {
+  pumpRate: 1200, // water per second
+  boilerPower: 1.8e6, // fuel burnt while boiling (W)
+  boilerRate: 60, // water → steam per second
+  enginePower: 900e3, // max output (W)
+  /** Energy in one unit of steam (J). */
+  steamEnergy: 30e3,
+  capacity: 200,
+};
+/** Seconds to clear an obstacle by hand. */
+export const OBSTACLE_SECONDS = { tree: 0.5, rock: 1.5 };
 
 export interface Goal {
   text: string;

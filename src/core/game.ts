@@ -15,6 +15,7 @@ import {
   MODULE_SLOTS,
   MODULES,
   OIL_CODE,
+  OBSTACLE_SECONDS,
   RECIPES,
   TECHS,
   TPS,
@@ -24,12 +25,12 @@ import {
 import type { Dir, EntityType, Goal, Tech } from './data';
 import { decodeBlueprint, makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
-import { Assembler, Beacon, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, restoreEntity, RocketSilo, Splitter, Underground } from './entities';
+import { Assembler, Beacon, Boiler, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, restoreEntity, RocketSilo, Splitter, Underground } from './entities';
 import type { Sim, Slot, Status } from './entities';
 import { Inventory } from './inventory';
 import { PowerSystem } from './power';
 import { ProductionStats } from './stats';
-import { World } from './world';
+import { OBSTACLE_LOOT, Terrain, World } from './world';
 
 export interface CraftJob {
   recipe: string;
@@ -414,8 +415,11 @@ export class Game implements Sim {
     for (let dy = 0; dy < size; dy++) {
       for (let dx = 0; dx < size; dx++) {
         if (this.entityAt(x + dx, y + dy)) return '位置被占用';
+        if (this.world.isWater(x + dx, y + dy)) return '不能建在水上';
+        if (this.world.obstacle(x + dx, y + dy) !== null) return '有树或石头挡住（用 ✋ 点击清除，或用 ⬚ 框拆）';
       }
     }
+    if (type === 'offshore-pump' && this.pumpDir(x, y) === null) return '抽水机必须紧挨水边';
     if (def.miningArea) {
       const off = (def.miningArea - size) / 2;
       const mines = def.mines ?? 'ore';
@@ -432,12 +436,20 @@ export class Game implements Sim {
     return null;
   }
 
+  /** Direction an offshore pump at (x, y) should face: `prefer` if it faces water, else any water side. */
+  pumpDir(x: number, y: number, prefer?: Dir): Dir | null {
+    if (prefer !== undefined && this.world.isWater(x + DX[prefer], y + DY[prefer])) return prefer;
+    for (const d of [0, 1, 2, 3] as Dir[]) if (this.world.isWater(x + DX[d], y + DY[d])) return d;
+    return null;
+  }
+
   // ------------------------------------------------------------ commands
 
   /** Place an entity with top-left at (x, y). Returns the entity or an error message. */
   place(type: EntityType, x: number, y: number, dir: Dir, useItem = true, mode?: 'in' | 'out'): Entity | string {
     const err = this.canPlace(type, x, y, useItem);
     if (err) return err;
+    if (type === 'offshore-pump') dir = this.pumpDir(x, y, dir)!;
     if (useItem) this.player.remove(type, 1);
     const size = ENTITIES[type].size;
     for (let dy = 0; dy < size; dy++) {
@@ -525,17 +537,19 @@ export class Game implements Sim {
     }
   }
 
-  /** Remove every building (and ghost) touching the rectangle. */
-  deconstructArea(x0: number, y0: number, x1: number, y1: number): { removed: number; failed: number } {
+  /** Remove every building, ghost and tree/rock touching the rectangle. */
+  deconstructArea(x0: number, y0: number, x1: number, y1: number): { removed: number; failed: number; cleared: number } {
     const [ax, bx] = [Math.min(x0, x1), Math.max(x0, x1)];
     const [ay, by] = [Math.min(y0, y1), Math.max(y0, y1)];
     const targets = new Set<Entity>();
+    let cleared = 0;
     for (let y = ay; y <= by; y++) {
       for (let x = ax; x <= bx; x++) {
         const e = this.entityAt(x, y);
         if (e) targets.add(e);
         const gh = this.ghostAt(x, y);
         if (gh) this.removeGhost(gh);
+        if (this.clearObstacle(x, y)) cleared++;
       }
     }
     let removed = 0;
@@ -544,7 +558,19 @@ export class Game implements Sim {
       if (this.remove(e)) removed++;
       else failed++;
     }
-    return { removed, failed };
+    return { removed, failed, cleared };
+  }
+
+  /** Clear a tree/rock into the backpack. Refuses when its drops don't fit. */
+  clearObstacle(x: number, y: number): boolean {
+    const t = this.world.obstacle(x, y);
+    if (t === null) return false;
+    const loot = OBSTACLE_LOOT[t];
+    if (!this.player.canAddAll(loot)) return false;
+    this.world.clearObstacle(x, y);
+    this.giveToPlayer(loot);
+    for (const [id, n] of Object.entries(loot)) this.recordProduced(id, n);
+    return true;
   }
 
   /**
@@ -831,6 +857,9 @@ export class Game implements Sim {
   private buildGhosts(): boolean {
     for (const gh of this.ghosts) {
       if (this.player.count(gh.type) < 1) continue;
+      // The drone clears trees/rocks in the way first.
+      const size = ENTITIES[gh.type].size;
+      for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) this.clearObstacle(gh.x + dx, gh.y + dy);
       this.removeGhost(gh);
       const e = this.place(gh.type, gh.x, gh.y, gh.dir, true, gh.mode);
       if (typeof e === 'string') {
@@ -934,7 +963,7 @@ export class Game implements Sim {
   /** Take everything from a specific machine slot back into the player inventory. */
   takeSlot(e: Entity, slot: 'fuel' | 'input'): number {
     const s: Slot | null =
-      slot === 'fuel' && (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator)
+      slot === 'fuel' && (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator || e instanceof Boiler)
         ? e.burner
         : slot === 'input' && e instanceof Furnace
           ? e.input
@@ -997,6 +1026,10 @@ export class Game implements Sim {
   }
 
   setManualMine(x: number, y: number): boolean {
+    if (this.world.obstacle(x, y) !== null) {
+      this.manual = { x, y, progress: 0 };
+      return true;
+    }
     if (this.world.resourceAmount(x, y) <= 0 || this.entityAt(x, y)) return false;
     if (this.world.resourceCode(x, y) === OIL_CODE) {
       this.events.push('原油无法手动采集，需要抽油机');
@@ -1077,6 +1110,14 @@ export class Game implements Sim {
   private updateManualMining() {
     const m = this.manual;
     if (!m) return;
+    const obstacle = this.world.obstacle(m.x, m.y);
+    if (obstacle !== null) {
+      m.progress += 1 / (TPS * (obstacle === Terrain.Tree ? OBSTACLE_SECONDS.tree : OBSTACLE_SECONDS.rock));
+      if (m.progress < 1) return;
+      this.manual = null;
+      if (!this.clearObstacle(m.x, m.y)) this.events.push('背包已满');
+      return;
+    }
     if (this.entityAt(m.x, m.y) || this.world.resourceAmount(m.x, m.y) <= 0) {
       this.manual = null;
       return;

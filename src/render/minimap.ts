@@ -1,6 +1,7 @@
 import { ENTITIES, RESOURCE_COLORS } from '../core/data';
 import type { EntityType } from '../core/data';
 import type { Game } from '../core/game';
+import { Terrain } from '../core/world';
 import type { Camera } from './renderer';
 
 /** Tiles shown across the minimap (1 tile = 1 pixel). */
@@ -14,6 +15,12 @@ function hexToRgb(hex: string): [number, number, number] {
 const GROUND: [number, number, number] = [43, 38, 29];
 const RESOURCE_RGB = RESOURCE_COLORS.map((c) => (c ? hexToRgb(c) : GROUND));
 const OIL_RGB: [number, number, number] = [150, 90, 200];
+const TERRAIN_RGB: Record<number, [number, number, number]> = {
+  [Terrain.Water]: [36, 80, 120],
+  [Terrain.Tree]: [42, 78, 38],
+  [Terrain.Rock]: [110, 106, 100],
+  [Terrain.HugeRock]: [110, 106, 100],
+};
 
 function entityColor(type: EntityType): [number, number, number] {
   const def = ENTITIES[type];
@@ -66,6 +73,11 @@ export class Minimap {
     };
     for (let py = 0; py < SPAN; py++) {
       for (let px = 0; px < SPAN; px++) {
+        const ter = w.terrain(x0 + px, y0 + py);
+        if (ter !== Terrain.Land) {
+          set(px, py, TERRAIN_RGB[ter]);
+          continue;
+        }
         const code = w.resourceCode(x0 + px, y0 + py);
         set(px, py, code === 5 ? OIL_RGB : RESOURCE_RGB[code]);
       }

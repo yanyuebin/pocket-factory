@@ -18,6 +18,7 @@ import {
   ROCKET_PART,
   SCIENCE_PACKS,
   SOLAR,
+  STEAM,
   TECHS,
 } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
@@ -40,10 +41,14 @@ import {
   SolarPanel,
   Accumulator,
   Beacon,
+  Boiler,
+  OffshorePump,
+  SteamEngine,
   STATUS_TEXT,
 } from '../core/entities';
 import { Game } from '../core/game';
 import type { AlertKind, UpgradeMode } from '../core/game';
+import { OBSTACLE_LOOT, OBSTACLE_NAME, Terrain } from '../core/world';
 import type { InputHandlers } from '../input/input';
 import type { Overlay } from '../render/renderer';
 
@@ -144,6 +149,9 @@ const TOOL_LABEL: Record<EntityType, string> = {
   'chemical-plant': '化工厂',
   'rocket-silo': '发射井',
   beacon: '插件塔',
+  'offshore-pump': '抽水机',
+  boiler: '锅炉',
+  'steam-engine': '蒸汽机',
 };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -392,7 +400,11 @@ export class Hud {
           g.undoBegin();
           const res = g.deconstructArea(r.x0, r.y0, r.x1, r.y1);
           g.undoEnd();
-          this.toast(res.failed ? `已拆除 ${res.removed} 个，${res.failed} 个因背包已满未拆除` : `已拆除 ${res.removed} 个建筑（可点 ↶ 撤销）`);
+          this.toast(
+            res.failed
+              ? `已拆除 ${res.removed} 个，${res.failed} 个因背包已满未拆除`
+              : `已拆除 ${res.removed} 个建筑${res.cleared ? `，清除 ${res.cleared} 棵树/石头` : ''}（可点 ↶ 撤销拆除）`,
+          );
         } else if (r.mode === 'upgrade') {
           g.undoBegin();
           this.markUpgrades(r.x0, r.y0, r.x1, r.y1);
@@ -548,7 +560,8 @@ export class Hud {
       return;
     }
     if (g.setManualMine(tx, ty)) {
-      this.toast(`开始手动采集 ${ITEMS[g.world.resourceItem(tx, ty)!].name}`);
+      const ob = g.world.obstacle(tx, ty);
+      this.toast(ob !== null ? `开始清除${OBSTACLE_NAME[ob]}` : `开始手动采集 ${ITEMS[g.world.resourceItem(tx, ty)!].name}`);
       return;
     }
     if (this.panel !== 'none') this.closePanel();
@@ -871,7 +884,12 @@ export class Hud {
     if (e instanceof Furnace || e instanceof MiningDrill || e instanceof Assembler || e instanceof Lab || e instanceof RocketSilo) values.ent = e.progress;
     if (e instanceof RocketSilo) values.silo = e.parts / BALANCE.rocketParts;
     if (e instanceof Accumulator) values.acc = e.energy / ACCUMULATOR.capacity;
-    if (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator) values.fuel = Math.min(1, e.burner.energy / 4e6);
+    if (e instanceof Furnace || e instanceof BurnerDrill || e instanceof Generator || e instanceof Boiler) values.fuel = Math.min(1, e.burner.energy / 4e6);
+    if (e instanceof Boiler) {
+      values.water = e.water / STEAM.capacity;
+      values.steam = e.steam / STEAM.capacity;
+    }
+    if (e instanceof SteamEngine) values.steam = e.steam / STEAM.capacity;
     if (e?.net) values.power = e.net.satisfaction;
     if (g.research) values.research = (g.researchUnits[g.research] ?? 0) / g.techCount(g.research);
     const gi = g.goalIndex();
@@ -904,8 +922,9 @@ export class Hud {
   private renderStatus(g: Game): string {
     let html = '';
     if (g.manual) {
-      const item = g.world.resourceItem(g.manual.x, g.manual.y);
-      html += `<div class="chip">⛏ 采集 ${item ? icon(item) : ''}<div class="bar small" data-bar="mine"><i></i></div>
+      const ob = g.world.obstacle(g.manual.x, g.manual.y);
+      const item = ob !== null ? Object.keys(OBSTACLE_LOOT[ob])[0] : g.world.resourceItem(g.manual.x, g.manual.y);
+      html += `<div class="chip">${ob === Terrain.Tree ? '🪓 砍树' : ob !== null ? '⛏ 敲碎' : '⛏ 采集'} ${item ? icon(item) : ''}<div class="bar small" data-bar="mine"><i></i></div>
         <button data-act="stop-mine">停止</button></div>`;
     }
     if (g.craftQueue.length) {
@@ -1140,7 +1159,8 @@ export class Hud {
       <div class="section">操作说明</div>
       <ul class="help">
         <li>单指拖动平移，双指捏合缩放。</li>
-        <li>✋ 手：点矿开始手动采集，点机器查看详情、加燃料、取产物。</li>
+        <li>✋ 手：点矿开始手动采集，点树/石头清除（得到木材/石头/煤），点机器查看详情、加燃料、取产物。</li>
+        <li>♨️ 蒸汽发电：抽水机放在水边，锅炉紧挨抽水机，蒸汽机紧挨锅炉（可串联），再用电线杆接入电网。1 台锅炉供 2 台蒸汽机。</li>
         <li>选中传送带/机械臂后，单指拖动可连续铺设，传送带会按拖动方向自动转弯。</li>
         <li>点击同类建筑可旋转；⟳ 设置放置方向。机械臂从背后抓取、放到箭头所指的前方。</li>
         <li>采矿机必须放在矿上，产物从黄色箭头一侧输出，可直接输出到熔炉或传送带。</li>
@@ -1243,6 +1263,17 @@ export class Hud {
       else body += `<div class="dim">当前输出 ${watts(e.output)} / 最大 ${watts(BALANCE.generatorPower)}</div>`;
     } else if (e instanceof MiningDrill) {
       body += `<div class="label">进度</div><div class="bar" data-bar="ent"><i></i></div>`;
+    } else if (e instanceof Boiler) {
+      body += `<div class="slots">${slot('燃料', e.burner.item, e.burner.count, 'take-slot', 'data-slot="fuel"')}</div>
+        <div class="label">燃烧</div><div class="bar fuel" data-bar="fuel"><i></i></div>
+        <div class="label">💧 水 ${Math.round(e.water)}/${STEAM.capacity}</div><div class="bar" data-bar="water"><i></i></div>
+        <div class="label">♨️ 蒸汽 ${Math.round(e.steam)}/${STEAM.capacity}</div><div class="bar" data-bar="steam"><i></i></div>
+        <div class="dim">烧燃料把水变成蒸汽（最大 ${watts(STEAM.boilerPower)}），可供 2 台蒸汽机。紧挨抽水机或其它锅炉取水，蒸汽送给紧挨着的蒸汽机。</div>`;
+    } else if (e instanceof SteamEngine) {
+      body += `<div class="label">♨️ 蒸汽 ${Math.round(e.steam)}/${STEAM.capacity}</div><div class="bar" data-bar="steam"><i></i></div>
+        <div class="dim">当前输出 ${watts(e.output)} / 最大 ${watts(STEAM.enginePower)}。从紧挨着的锅炉或其它蒸汽机取蒸汽，用电线杆接入电网。</div>`;
+    } else if (e instanceof OffshorePump) {
+      body += `<div class="dim">${e.status === 'no-water' ? '⚠️ 没有朝向水面，请旋转' : `抽水 ${STEAM.pumpRate}/秒，不用电`}。紧挨着的锅炉会自动取水（1 台抽水机够 20 台锅炉）。</div>`;
     }
     if (e instanceof MiningDrill) {
       const [ox, oy] = e.outputTile();

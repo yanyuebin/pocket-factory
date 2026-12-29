@@ -19,6 +19,7 @@ import {
   SATELLITE_PACKS,
   SCIENCE_PACKS,
   SMELT_BY_INPUT,
+  STEAM,
   TECHS,
   TPS,
   UNDERGROUND_TIER,
@@ -65,7 +66,8 @@ export type Status =
   | 'no-recipe'
   | 'no-research'
   | 'no-input'
-  | 'rocket-ready';
+  | 'rocket-ready'
+  | 'no-water';
 
 export const STATUS_TEXT: Record<Status, string> = {
   working: '工作中',
@@ -79,6 +81,7 @@ export const STATUS_TEXT: Record<Status, string> = {
   'no-research': '未选择研究',
   'no-input': '缺少原料',
   'rocket-ready': '火箭已就绪',
+  'no-water': '没有水',
 };
 
 export interface Slot {
@@ -1571,6 +1574,153 @@ export class Beacon extends Entity {
   }
 }
 
+// ---------------------------------------------------------------- Steam power
+
+/** Buildings that pass fluid to touching neighbours. */
+abstract class FluidMachine extends Entity {
+  private nb: Entity[] = [];
+  private nbTopo = -1;
+
+  /** Entities sharing an edge with this one (cached per layout). */
+  protected neighbors(sim: Sim): Entity[] {
+    if (this.nbTopo === sim.topology) return this.nb;
+    const set = new Set<Entity>();
+    const s = this.size;
+    for (let k = 0; k < s; k++) {
+      for (const [x, y] of [
+        [this.x + k, this.y - 1],
+        [this.x + k, this.y + s],
+        [this.x - 1, this.y + k],
+        [this.x + s, this.y + k],
+      ]) {
+        const n = sim.entityAt(x, y);
+        if (n && n !== this) set.add(n);
+      }
+    }
+    this.nb = [...set];
+    this.nbTopo = sim.topology;
+    return this.nb;
+  }
+}
+
+/** Move fluid downhill from `from` to `to` (half the level difference, limited by room). */
+function flow(level: number, other: number, room: number): number {
+  return other > level ? Math.min((other - level) / 2, room) : 0;
+}
+
+/** Pumps water from the tile it faces. Needs no power. */
+export class OffshorePump extends FluidMachine {
+  readonly type = 'offshore-pump';
+  water = 0;
+
+  override update(sim: Sim) {
+    if (!sim.world.isWater(this.x + DX[this.dir], this.y + DY[this.dir])) {
+      this.status = 'no-water';
+      return;
+    }
+    this.water = Math.min(STEAM.capacity, this.water + STEAM.pumpRate / TPS);
+    this.status = this.neighbors(sim).some((n) => n instanceof Boiler) ? 'working' : 'idle';
+  }
+  override serialize() {
+    return { ...super.serialize(), water: this.water };
+  }
+  override load(d: Record<string, any>) {
+    this.water = d.water ?? 0;
+  }
+}
+
+/** Burns fuel to turn water into steam. Takes water from touching pumps/boilers. */
+export class Boiler extends FluidMachine {
+  readonly type = 'boiler';
+  burner = new Burner();
+  water = 0;
+  steam = 0;
+
+  override update(sim: Sim) {
+    for (const n of this.neighbors(sim)) {
+      if (n instanceof OffshorePump || n instanceof Boiler) {
+        const m = flow(this.water, n.water, STEAM.capacity - this.water);
+        n.water -= m;
+        this.water += m;
+      }
+    }
+    const want = Math.min(STEAM.boilerRate / TPS, this.water, STEAM.capacity - this.steam);
+    // Buffers fill asymptotically; don't flicker "working" for crumbs.
+    if (want < 0.05) {
+      this.status = this.water <= 0 ? 'no-water' : 'idle';
+      return;
+    }
+    if (!this.burner.burn((STEAM.boilerPower * want * TPS) / STEAM.boilerRate, sim)) {
+      this.status = 'no-fuel';
+      return;
+    }
+    this.water -= want;
+    this.steam += want;
+    this.status = 'working';
+  }
+
+  override canAccept(item: string) {
+    return this.burner.canAccept(item);
+  }
+  override insert(item: string) {
+    return this.burner.add(item);
+  }
+  override contents() {
+    const bag: Record<string, number> = {};
+    addTo(bag, this.burner.item, this.burner.count);
+    return bag;
+  }
+  override serialize() {
+    return { ...super.serialize(), burner: this.burner.serialize(), water: this.water, steam: this.steam };
+  }
+  override load(d: Record<string, any>) {
+    this.burner.load(d.burner);
+    this.water = d.water ?? 0;
+    this.steam = d.steam ?? 0;
+  }
+}
+
+/** Turns steam from touching boilers/engines into electricity. */
+export class SteamEngine extends FluidMachine {
+  readonly type = 'steam-engine';
+  steam = 0;
+  /** Power delivered last tick (W). */
+  output = 0;
+
+  /** Maximum power this engine can deliver right now (W). */
+  available(): number {
+    return Math.min(STEAM.enginePower, this.steam * STEAM.steamEnergy * TPS);
+  }
+
+  supply(watts: number) {
+    this.output = Math.max(0, Math.min(watts, this.available()));
+    this.steam = Math.max(0, this.steam - this.output / STEAM.steamEnergy / TPS);
+  }
+
+  override update(sim: Sim) {
+    for (const n of this.neighbors(sim)) {
+      if (n instanceof Boiler || n instanceof SteamEngine) {
+        const m = flow(this.steam, n.steam, STEAM.capacity - this.steam);
+        n.steam -= m;
+        this.steam += m;
+      }
+    }
+    if (!this.net) this.status = 'disconnected';
+    else if (this.steam <= 0) this.status = 'no-input';
+    else this.status = this.output > 0 ? 'working' : 'idle';
+  }
+  override serialize() {
+    return { ...super.serialize(), steam: this.steam, output: this.output };
+  }
+  override load(d: Record<string, any>) {
+    this.steam = d.steam ?? 0;
+    this.output = d.output ?? 0;
+  }
+}
+
+/** Anything that feeds the electric network on demand. */
+export type PowerSource = Generator | SteamEngine;
+
 // ---------------------------------------------------------------- Factory
 
 const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Dir) => Entity> = {
@@ -1609,6 +1759,9 @@ const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Di
   'chemical-plant': ChemicalPlant,
   'rocket-silo': RocketSilo,
   beacon: Beacon,
+  'offshore-pump': OffshorePump,
+  boiler: Boiler,
+  'steam-engine': SteamEngine,
 };
 
 export function createEntity(type: EntityType, id: number, x: number, y: number, dir: Dir): Entity {
