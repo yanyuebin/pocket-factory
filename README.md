@@ -5,6 +5,7 @@
 > 个人学习项目：玩法机制参考 Factorio，美术（全部程序化绘制）、名称与代码均为原创。
 
 - 设计文档（PM + 架构）：[docs/DESIGN.md](docs/DESIGN.md)
+- QA 验证清单（发布前检查点）：[docs/QA.md](docs/QA.md)
 
 ## 玩法
 
