@@ -36,8 +36,8 @@ export interface Overlay {
   showPower: boolean;
   /** Blueprint being positioned for pasting (top-left in tiles). */
   bpPreview: { bp: Blueprint; x: number; y: number } | null;
-  /** Rectangle being dragged out to create a blueprint. */
-  selectRect: { x0: number; y0: number; x1: number; y1: number } | null;
+  /** Rectangle being dragged out to create a blueprint or deconstruct an area. */
+  selectRect: { x0: number; y0: number; x1: number; y1: number; decon?: boolean } | null;
 }
 
 const STATUS_COLOR: Record<string, string> = {
@@ -490,9 +490,9 @@ export class Renderer {
     const y = Math.min(r.y0, r.y1);
     const w = Math.abs(r.x1 - r.x0) + 1;
     const h = Math.abs(r.y1 - r.y0) + 1;
-    ctx.fillStyle = 'rgba(90,220,120,0.15)';
+    ctx.fillStyle = r.decon ? 'rgba(255,80,60,0.15)' : 'rgba(90,220,120,0.15)';
     ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = 'rgba(90,220,120,0.95)';
+    ctx.strokeStyle = r.decon ? 'rgba(255,90,70,0.95)' : 'rgba(90,220,120,0.95)';
     ctx.lineWidth = 0.06;
     ctx.setLineDash([0.2, 0.12]);
     ctx.strokeRect(x, y, w, h);

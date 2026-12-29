@@ -71,3 +71,61 @@ export function bpCost(entities: BpEntity[]): Record<string, number> {
   for (const e of entities) bag[e.type] = (bag[e.type] ?? 0) + 1;
   return bag;
 }
+
+const STRING_PREFIX = 'PF1:';
+
+function toBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function fromBase64(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+/** Shareable text form of a blueprint. */
+export function encodeBlueprint(bp: Blueprint): string {
+  return STRING_PREFIX + toBase64(JSON.stringify({ name: bp.name, entities: bp.entities }));
+}
+
+/** Parse a blueprint string; returns null if it is not a valid Pocket Factory blueprint. */
+export function decodeBlueprint(text: string, id: number): Blueprint | null {
+  const s = text.trim();
+  if (!s.startsWith(STRING_PREFIX)) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fromBase64(s.slice(STRING_PREFIX.length)));
+  } catch {
+    return null;
+  }
+  const d = raw as { name?: unknown; entities?: unknown };
+  if (!Array.isArray(d.entities) || d.entities.length === 0 || d.entities.length > 5000) return null;
+  const entities: BpEntity[] = [];
+  for (const e of d.entities as Record<string, unknown>[]) {
+    const type = e.type as EntityType;
+    const def = ENTITIES[type];
+    if (!def || !Number.isInteger(e.x) || !Number.isInteger(e.y) || !Number.isInteger(e.dir)) return null;
+    const b: BpEntity = { type, x: e.x as number, y: e.y as number, dir: (((e.dir as number) % 4) + 4) % 4 as Dir };
+    if (e.mode === 'in' || e.mode === 'out') b.mode = e.mode;
+    if (typeof e.recipe === 'string') b.recipe = e.recipe;
+    if (typeof e.filter === 'string') b.filter = e.filter;
+    if (typeof e.limit === 'number') b.limit = e.limit;
+    entities.push(b);
+  }
+  // Normalise so the bounding box starts at (0, 0).
+  const minX = Math.min(...entities.map((e) => e.x));
+  const minY = Math.min(...entities.map((e) => e.y));
+  for (const e of entities) {
+    e.x -= minX;
+    e.y -= minY;
+  }
+  const w = Math.max(...entities.map((e) => e.x + ENTITIES[e.type].size));
+  const h = Math.max(...entities.map((e) => e.y + ENTITIES[e.type].size));
+  const name = typeof d.name === 'string' && d.name ? d.name.slice(0, 40) : `蓝图 ${id}`;
+  return { id, name, w, h, entities };
+}

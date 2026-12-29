@@ -279,6 +279,10 @@ button:active {
   color: var(--fg);
 }
 
+.tool:disabled {
+  opacity: 0.35;
+}
+
 .emoji {
   font-size: 22px;
   line-height: 26px;

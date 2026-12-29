@@ -11,6 +11,8 @@ export interface InputHandlers {
   onPress?(wx: number, wy: number): void;
   onRelease?(): void;
   onCameraChange?(): void;
+  /** Finger held still for a moment (pipette). */
+  onLongPress?(wx: number, wy: number): void;
 }
 
 interface Ptr {
@@ -23,6 +25,7 @@ interface Ptr {
 
 const TAP_SLOP = 10;
 const TAP_MS = 400;
+const LONG_PRESS_MS = 550;
 
 /** Unified pointer handling for touch (iPhone) and mouse (desktop debugging). */
 export class Input {
@@ -61,13 +64,36 @@ export class Input {
     if (this.ptrs.size === 1) {
       this.mode = 'pending';
       this.h.onPress?.(...this.cam.toWorld(x, y));
+      this.armLongPress(e.pointerId);
     } else if (this.ptrs.size === 2) {
+      this.clearLongPress();
       if (this.mode === 'drag') this.h.onDragEnd();
       this.h.onRelease?.();
       this.mode = 'pinch';
       this.startPinch();
     }
   };
+
+  private longPressTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private armLongPress(id: number) {
+    this.clearLongPress();
+    if (!this.h.onLongPress) return;
+    this.longPressTimer = setTimeout(() => {
+      this.longPressTimer = null;
+      const p = this.ptrs.get(id);
+      if (!p || this.mode !== 'pending' || this.ptrs.size !== 1) return;
+      // Swallow the rest of this touch so releasing doesn't also tap.
+      this.mode = 'cooldown';
+      this.h.onRelease?.();
+      this.h.onLongPress!(...this.cam.toWorld(p.sx, p.sy));
+    }, LONG_PRESS_MS);
+  }
+
+  private clearLongPress() {
+    if (this.longPressTimer) clearTimeout(this.longPressTimer);
+    this.longPressTimer = null;
+  }
 
   private startPinch() {
     const [a, b] = [...this.ptrs.values()];
@@ -89,6 +115,7 @@ export class Input {
 
     if (this.mode === 'pending') {
       if (Math.hypot(x - p.sx, y - p.sy) < TAP_SLOP) return;
+      this.clearLongPress();
       const [wx, wy] = this.cam.toWorld(p.sx, p.sy);
       if (this.h.onDragStart(wx, wy)) {
         this.mode = 'drag';
@@ -125,6 +152,7 @@ export class Input {
     const p = this.ptrs.get(e.pointerId);
     if (!p) return;
     this.ptrs.delete(e.pointerId);
+    this.clearLongPress();
     if (this.mode === 'pending' && performance.now() - p.t < TAP_MS) {
       this.h.onRelease?.();
       this.h.onTap(...this.cam.toWorld(p.sx, p.sy));
@@ -139,6 +167,7 @@ export class Input {
 
   private cancel = (e: PointerEvent) => {
     this.ptrs.delete(e.pointerId);
+    this.clearLongPress();
     if (this.mode === 'drag') this.h.onDragEnd();
     this.h.onRelease?.();
     if (this.ptrs.size === 0) this.mode = 'none';

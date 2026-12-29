@@ -1,6 +1,6 @@
 import { BALANCE, BELT_TYPES, canMineCode, DEFAULT_RECIPES, DX, DY, ENTITIES, GOALS, HAND_RECIPE_FOR, ITEMS, OIL_CODE, RECIPES, TECHS, TPS } from './data';
 import type { Dir, EntityType, Goal, Tech } from './data';
-import { makeBlueprint } from './blueprint';
+import { decodeBlueprint, makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
 import { Assembler, Belt, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, RocketSilo, Splitter, Underground } from './entities';
 import type { Sim, Slot, Status } from './entities';
@@ -25,6 +25,16 @@ export interface ManualMine {
 }
 
 const gridKey = (x: number, y: number) => (x + 32768) * 65536 + (y + 32768);
+
+/** One reversible player action. A gesture (tap, drag, paste) is a list of these. */
+type UndoOp =
+  | { kind: 'place'; id: number }
+  | { kind: 'remove'; data: Record<string, unknown>; refund: Record<string, number> }
+  | { kind: 'rotate'; id: number; dir: Dir }
+  | { kind: 'ghost'; ghost: BpEntity }
+  | { kind: 'replace'; id: number; oldType: EntityType };
+
+const MAX_UNDO = 50;
 
 export type AlertKind = 'no-power' | 'no-fuel' | 'depleted' | 'blocked' | 'rocket-ready';
 /** Entity statuses that raise an alert. */
@@ -109,6 +119,8 @@ export class Game implements Sim {
   /** Techs to research after the current one, in order. */
   researchQueue: string[] = [];
   readonly stats = new ProductionStats();
+  private undoStack: UndoOp[][] = [];
+  private recording: UndoOp[] | null = null;
   /** Planned buildings waiting for the construction drone (in build order). */
   ghosts: BpEntity[] = [];
   private ghostGrid = new Map<number, BpEntity>();
@@ -320,7 +332,97 @@ export class Game implements Sim {
     this.addEntity(e);
     if (e instanceof Underground) this.pairUnderground(e, mode);
     this.topology++;
+    this.recording?.push({ kind: 'place', id: e.id });
     return e;
+  }
+
+  // ------------------------------------------------------------ undo
+
+  /** Start grouping player actions into one undo step (call undoEnd when the gesture ends). */
+  undoBegin() {
+    if (!this.recording) this.recording = [];
+  }
+
+  undoEnd() {
+    if (this.recording?.length) {
+      this.undoStack.push(this.recording);
+      if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
+    }
+    this.recording = null;
+  }
+
+  canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
+
+  /** Revert the last gesture. Returns a short result message. */
+  undo(): string {
+    this.recording = null;
+    const ops = this.undoStack.pop();
+    if (!ops) return '没有可撤销的操作';
+    let failed = 0;
+    for (let i = ops.length - 1; i >= 0; i--) if (!this.revert(ops[i])) failed++;
+    return failed ? `已撤销（${failed} 项无法恢复：位置被占用或背包里缺少物品）` : '已撤销';
+  }
+
+  private revert(op: UndoOp): boolean {
+    switch (op.kind) {
+      case 'place': {
+        const e = this.entities.get(op.id);
+        return !e || this.remove(e);
+      }
+      case 'rotate': {
+        const e = this.entities.get(op.id);
+        if (!e) return false;
+        e.dir = op.dir;
+        this.topology++;
+        return true;
+      }
+      case 'ghost':
+        this.removeGhost(op.ghost);
+        return true;
+      case 'replace': {
+        const e = this.entities.get(op.id);
+        return e instanceof Belt && this.replaceBelt(e, op.oldType);
+      }
+      case 'remove': {
+        const d = op.data as { id: number; type: EntityType; x: number; y: number; dir: Dir };
+        const size = ENTITIES[d.type].size;
+        for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) if (this.entityAt(d.x + dx, d.y + dy)) return false;
+        if (!this.player.has(op.refund) || this.entities.has(d.id)) return false;
+        for (const [id, n] of Object.entries(op.refund)) this.player.remove(id, n);
+        const e = createEntity(d.type, d.id, d.x, d.y, d.dir);
+        e.load(op.data);
+        this.addEntity(e);
+        if (e instanceof Underground) {
+          e.partner = null;
+          this.pairUnderground(e, e.mode);
+        }
+        return true;
+      }
+    }
+  }
+
+  /** Remove every building (and ghost) touching the rectangle. */
+  deconstructArea(x0: number, y0: number, x1: number, y1: number): { removed: number; failed: number } {
+    const [ax, bx] = [Math.min(x0, x1), Math.max(x0, x1)];
+    const [ay, by] = [Math.min(y0, y1), Math.max(y0, y1)];
+    const targets = new Set<Entity>();
+    for (let y = ay; y <= by; y++) {
+      for (let x = ax; x <= bx; x++) {
+        const e = this.entityAt(x, y);
+        if (e) targets.add(e);
+        const gh = this.ghostAt(x, y);
+        if (gh) this.removeGhost(gh);
+      }
+    }
+    let removed = 0;
+    let failed = 0;
+    for (const e of targets) {
+      if (this.remove(e)) removed++;
+      else failed++;
+    }
+    return { removed, failed };
   }
 
   /**
@@ -381,6 +483,7 @@ export class Game implements Sim {
       this.events.push(`背包空间不足，无法拆除${ENTITIES[e.type].name}`);
       return false;
     }
+    this.recording?.push({ kind: 'remove', data: JSON.parse(JSON.stringify(e.serialize())), refund });
     if (e instanceof Underground) {
       const p = e.partnerEntity(this);
       if (p) {
@@ -403,7 +506,10 @@ export class Game implements Sim {
   rotate(e: Entity, dir?: Dir) {
     // Underground halves are paired along their direction, so they keep it.
     if (!ENTITIES[e.type].rotatable || e instanceof Underground) return;
-    e.dir = dir ?? (((e.dir + 1) % 4) as Dir);
+    const next = dir ?? (((e.dir + 1) % 4) as Dir);
+    if (next === e.dir) return;
+    this.recording?.push({ kind: 'rotate', id: e.id, dir: e.dir });
+    e.dir = next;
     this.topology++;
   }
 
@@ -421,6 +527,7 @@ export class Game implements Sim {
     n.items = e.items;
     this.addEntity(n);
     this.giveToPlayer({ [e.type]: 1 });
+    this.recording?.push({ kind: 'replace', id: n.id, oldType: e.type });
     return true;
   }
 
@@ -443,6 +550,7 @@ export class Game implements Sim {
     const g = { ...gh };
     this.ghosts.push(g);
     for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) this.ghostGrid.set(gridKey(g.x + dx, g.y + dy), g);
+    this.recording?.push({ kind: 'ghost', ghost: g });
     return true;
   }
 
@@ -503,6 +611,16 @@ export class Game implements Sim {
 
   deleteBlueprint(id: number) {
     this.blueprints = this.blueprints.filter((b) => b.id !== id);
+  }
+
+  /** Add a blueprint from a shared string. Returns it, or null if the string is invalid. */
+  importBlueprint(text: string): Blueprint | null {
+    const bp = decodeBlueprint(text, this.nextBlueprintId);
+    if (!bp) return null;
+    this.nextBlueprintId++;
+    this.blueprints.unshift(bp);
+    this.blueprints.length = Math.min(this.blueprints.length, BALANCE.maxBlueprints);
+    return bp;
   }
 
   /** Queue ghosts for a blueprint with its top-left at (ox, oy). */

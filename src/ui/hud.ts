@@ -1,6 +1,6 @@
 import { BALANCE, BELT_TYPES, BUILD_ORDER, CRAFT_RECIPES, ENTITIES, GOALS, INSERTER_TYPES, ITEMS, RECIPES, ROCKET_PART, SCIENCE_PACKS, TECHS } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
-import { bpCost, rotateBlueprint } from '../core/blueprint';
+import { bpCost, encodeBlueprint, rotateBlueprint } from '../core/blueprint';
 import type { Blueprint } from '../core/blueprint';
 import {
   Assembler,
@@ -27,6 +27,7 @@ export type Tool =
   | { kind: 'hand' }
   | { kind: 'build'; type: EntityType }
   | { kind: 'delete' }
+  | { kind: 'decon' }
   | { kind: 'bp-select' }
   | { kind: 'paste'; bp: Blueprint };
 type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research' | 'blueprints' | 'stats' | 'alerts';
@@ -167,7 +168,14 @@ export class Hud {
     this.toasts = root.querySelector('#toasts')!;
     root.addEventListener('click', (e) => {
       const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
-      if (el) this.act(el.dataset.act!, el.dataset);
+      if (!el) return;
+      const g = this.game();
+      g.undoBegin();
+      try {
+        this.act(el.dataset.act!, el.dataset);
+      } finally {
+        g.undoEnd();
+      }
     });
     this.refresh(true);
   }
@@ -267,13 +275,22 @@ export class Hud {
   // ------------------------------------------------------------------ input
 
   readonly handlers: InputHandlers = {
-    onTap: (wx, wy) => this.tap(Math.floor(wx), Math.floor(wy)),
+    onTap: (wx, wy) => {
+      const g = this.game();
+      g.undoBegin();
+      this.tap(Math.floor(wx), Math.floor(wy));
+      g.undoEnd();
+    },
+    onLongPress: (wx, wy) => {
+      const e = this.game().entityAt(Math.floor(wx), Math.floor(wy));
+      if (e) this.pipette(e);
+    },
     onDragStart: (wx, wy) => {
       const t = this.tool;
       const tx = Math.floor(wx);
       const ty = Math.floor(wy);
-      if (t.kind === 'bp-select') {
-        this.overlay.selectRect = { x0: tx, y0: ty, x1: tx, y1: ty };
+      if (t.kind === 'bp-select' || t.kind === 'decon') {
+        this.overlay.selectRect = { x0: tx, y0: ty, x1: tx, y1: ty, decon: t.kind === 'decon' };
         return true;
       }
       if (t.kind === 'paste') {
@@ -282,6 +299,7 @@ export class Hud {
       }
       const drag = t.kind === 'delete' || (t.kind === 'build' && DRAG_TYPES.has(t.type));
       if (!drag) return false;
+      this.game().undoBegin();
       this.dragLast = [tx, ty];
       this.applyDragAt(tx, ty, null);
       return true;
@@ -317,11 +335,20 @@ export class Hud {
     onDragEnd: () => {
       this.dragLast = null;
       this.overlay.ghost = null;
+      const g = this.game();
       const r = this.overlay.selectRect;
       if (r) {
         this.overlay.selectRect = null;
-        this.finishSelection(r.x0, r.y0, r.x1, r.y1);
+        if (r.decon) {
+          g.undoBegin();
+          const res = g.deconstructArea(r.x0, r.y0, r.x1, r.y1);
+          g.undoEnd();
+          this.toast(res.failed ? `已拆除 ${res.removed} 个，${res.failed} 个因背包已满未拆除` : `已拆除 ${res.removed} 个建筑（可点 ↶ 撤销）`);
+        } else {
+          this.finishSelection(r.x0, r.y0, r.x1, r.y1);
+        }
       }
+      g.undoEnd();
     },
     onPress: (wx, wy) => this.updateGhost(Math.floor(wx), Math.floor(wy)),
     onRelease: () => (this.overlay.ghost = null),
@@ -461,6 +488,18 @@ export class Hud {
     this.refresh(true);
   }
 
+  /** Pick the building type (and direction) of an existing entity as the build tool. */
+  private pipette(e: Entity) {
+    const g = this.game();
+    if (!g.player.count(e.type) && !g.isUnlocked(e.type)) {
+      this.toast(`还没有解锁${ENTITIES[e.type].name}`);
+      return;
+    }
+    this.dir = e.dir;
+    this.setTool({ kind: 'build', type: e.type });
+    this.toast(`吸管：${ENTITIES[e.type].name}${ENTITIES[e.type].rotatable ? ` ${DIR_NAMES[e.dir]}` : ''}`);
+  }
+
   // ------------------------------------------------------------------ actions
 
   private act(act: string, data: DOMStringMap) {
@@ -483,6 +522,38 @@ export class Hud {
       case 'tool-delete':
         this.setTool(this.tool.kind === 'delete' ? { kind: 'hand' } : { kind: 'delete' });
         break;
+      case 'tool-decon':
+        this.setTool(this.tool.kind === 'decon' ? { kind: 'hand' } : { kind: 'decon' });
+        if (this.tool.kind === 'decon') this.toast('单指拖动框选要拆除的区域（双指平移）');
+        break;
+      case 'undo':
+        this.toast(g.undo());
+        break;
+      case 'pipette':
+        if (e) this.pipette(e);
+        return;
+      case 'bp-export': {
+        const bp = g.blueprints.find((b) => b.id === Number(data.id));
+        if (!bp) break;
+        const text = encodeBlueprint(bp);
+        navigator.clipboard?.writeText(text).then(
+          () => this.toast('蓝图字符串已复制到剪贴板'),
+          () => prompt('复制下面的蓝图字符串：', text),
+        ) ?? prompt('复制下面的蓝图字符串：', text);
+        break;
+      }
+      case 'bp-import': {
+        const text = prompt('粘贴蓝图字符串（以 PF1: 开头）：');
+        if (!text) break;
+        const bp = g.importBlueprint(text);
+        if (bp) {
+          this.toast(`已导入${bp.name}（${bp.entities.length} 个建筑）`);
+          this.setTool({ kind: 'paste', bp });
+          return;
+        }
+        this.toast('无法识别的蓝图字符串');
+        break;
+      }
       case 'rotate':
         this.rotateTool();
         break;
@@ -767,7 +838,9 @@ export class Hud {
       );
     }
     html += btn('rotate', `<span class="emoji">⟳</span><small>${DIR_NAMES[this.dir]}</small>`, false);
+    html += btn('undo', '<span class="emoji">↶</span><small>撤销</small>', false, g.canUndo() ? '' : 'disabled');
     html += btn('tool-delete', '<span class="emoji">🗑</span><small>拆除</small>', t.kind === 'delete');
+    html += btn('tool-decon', '<span class="emoji">⬚</span><small>框拆</small>', t.kind === 'decon');
     html += btn('open-bp', '<span class="emoji">📋</span><small>蓝图</small>', this.panel === 'blueprints' || t.kind === 'paste' || t.kind === 'bp-select');
     html += btn('open-research', `<span class="emoji">🔬</span><small>研究</small>${g.research ? '<b class="badge">…</b>' : ''}`, this.panel === 'research');
     html += btn('open-inv', '<span class="emoji">🎒</span><small>背包</small>', this.panel === 'inventory');
@@ -840,7 +913,7 @@ export class Hud {
       list += `<div class="card bp">
         <div><b>${esc(bp.name)}</b> <span class="dim">${bp.w}x${bp.h} · ${bp.entities.length} 个建筑</span></div>
         <div class="stats">${costHtml(bpCost(bp.entities))}</div>
-        <div class="row"><button class="wide" data-act="bp-use" data-id="${bp.id}">使用</button><button class="wide danger" data-act="bp-delete" data-id="${bp.id}">删除</button></div></div>`;
+        <div class="row"><button class="wide" data-act="bp-use" data-id="${bp.id}">使用</button><button class="wide" data-act="bp-export" data-id="${bp.id}">导出</button><button class="wide danger" data-act="bp-delete" data-id="${bp.id}">删除</button></div></div>`;
     }
     const needs = g.ghostNeeds();
     const ghosts = g.ghosts.length
@@ -851,7 +924,7 @@ export class Hud {
          <div class="row"><button class="wide" data-act="ghosts-craft">🔨 制造缺少的物品</button><button class="wide danger" data-act="ghosts-cancel">取消全部虚影</button></div>`
       : '';
     return `${this.head('蓝图', `<span class="dim">${g.blueprints.length}/${BALANCE.maxBlueprints}</span>`)}
-      <div class="row"><button class="wide" data-act="bp-select">⬚ 框选新蓝图</button></div>
+      <div class="row"><button class="wide" data-act="bp-select">⬚ 框选新蓝图</button><button class="wide" data-act="bp-import">📥 导入字符串</button></div>
       ${ghosts}
       <div class="section">蓝图库</div>${list || '<div class="dim">还没有蓝图。点“框选新蓝图”，单指拖动框住一片建筑即可复制。</div>'}`;
   }
@@ -972,6 +1045,7 @@ export class Hud {
     const st = `<span class="st st-${e.status}">${STATUS_TEXT[e.status]}</span>`;
     const actions = `<div class="row">
       ${def.rotatable && !(e instanceof Underground) ? `<button class="wide" data-act="rotate">⟳ 旋转（${DIR_NAMES[e.dir]}）</button>` : ''}
+      <button class="wide" data-act="pipette">🖊 建造同款</button>
       <button class="wide danger" data-act="remove">拆除</button></div>`;
     let body = '';
 

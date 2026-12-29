@@ -101,6 +101,10 @@ window.addEventListener('pagehide', save);
 setInterval(save, 30_000);
 
 window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
+    hud.toast(game.undo());
+    return;
+  }
   if (e.key === 'r' || e.key === 'R') hud.rotateTool();
   else if (e.key === 'Escape' || e.key === 'q') {
     hud.setTool({ kind: 'hand' });
