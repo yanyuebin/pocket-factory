@@ -1,6 +1,6 @@
 import { ENTITIES, ITEMS, MODULE_SLOTS, MODULES } from './data';
 import type { Dir, EntityType } from './data';
-import { Assembler, Chest, Entity, Inserter, LogisticChest, Splitter, Underground } from './entities';
+import { Assembler, Chest, Entity, Inserter, LogisticChest, Rail, Splitter, TrainStop, Underground } from './entities';
 
 /** One entity inside a blueprint (relative coords) or a ghost (absolute coords). */
 export interface BpEntity {
@@ -14,6 +14,9 @@ export interface BpEntity {
   limit?: number | null;
   modules?: string[];
   requests?: { item: string; count: number }[];
+  /** Rails: connected directions (bitmask). Train stops: station name. */
+  links?: number;
+  station?: string;
 }
 
 export interface Blueprint {
@@ -31,6 +34,8 @@ export function captureEntity(e: Entity): BpEntity {
   if ((e instanceof Splitter || e instanceof Inserter) && e.filter) b.filter = e.filter;
   if (e instanceof Chest && e.limit !== null) b.limit = e.limit;
   if (e instanceof LogisticChest && e.requests.length) b.requests = e.requests.map((r) => ({ ...r }));
+  if (e instanceof Rail) b.links = e.links;
+  if (e instanceof TrainStop) b.station = e.name;
   if (e.modules.length) b.modules = [...e.modules];
   return b;
 }
@@ -64,6 +69,7 @@ export function rotateBlueprint(bp: Blueprint): Blueprint {
         x: bp.h - e.y - s,
         y: e.x,
         dir: (ENTITIES[e.type].rotatable ? (e.dir + 1) % 4 : e.dir) as Dir,
+        ...(e.links !== undefined ? { links: ((e.links << 1) | (e.links >> 3)) & 15 } : {}),
       };
     }),
   };
@@ -128,6 +134,8 @@ export function decodeBlueprint(text: string, id: number): Blueprint | null {
         .map((r) => ({ item: r.item as string, count: Math.round(r.count as number) }));
       if (reqs.length) b.requests = reqs;
     }
+    if (typeof e.links === 'number') b.links = e.links & 15;
+    if (typeof e.station === 'string') b.station = e.station.slice(0, 30);
     if (Array.isArray(e.modules)) {
       const mods = (e.modules as unknown[]).filter((m): m is string => typeof m === 'string' && !!MODULES[m]).slice(0, MODULE_SLOTS[type] ?? 0);
       if (mods.length) b.modules = mods;

@@ -42,6 +42,7 @@ export function entityColor(type: EntityType): Rgb {
   if (def.power === 'pole') return [120, 200, 255];
   if (type === 'solar-panel') return [70, 110, 200];
   if (type === 'radar') return [120, 220, 140];
+  if (type === 'rail' || type === 'train-stop') return [150, 130, 110];
   if (type.includes('chest')) return [150, 150, 160];
   return [170, 175, 190];
 }

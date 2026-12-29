@@ -28,10 +28,12 @@ import {
 import type { Dir, EntityType, Goal, Tech } from './data';
 import { decodeBlueprint, makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
-import { Assembler, Beacon, Boiler, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, LogisticChest, restoreEntity, Roboport, RocketSilo, Splitter, Underground } from './entities';
+import { Assembler, Beacon, Boiler, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, LogisticChest, Rail, restoreEntity, Roboport, RocketSilo, Splitter, TrainStop, Underground } from './entities';
 import type { Sim, Slot, Status } from './entities';
 import { Inventory } from './inventory';
 import { LogisticSystem } from './logistics';
+import { TrainSystem } from './trains';
+import type { CarKind, Train } from './trains';
 import { PowerSystem } from './power';
 import { ProductionStats } from './stats';
 import { chunkKey, chunkOf, OBSTACLE_LOOT, Terrain, World } from './world';
@@ -146,6 +148,7 @@ export class Game implements Sim {
   events: string[] = [];
   readonly power = new PowerSystem();
   readonly logistics: LogisticSystem = new LogisticSystem(this);
+  readonly trains: TrainSystem = new TrainSystem(this);
   readonly unlocked = new Set<string>(DEFAULT_RECIPES);
   readonly researched = new Set<string>();
   /** Completed units per tech (kept when switching research). */
@@ -510,8 +513,12 @@ export class Game implements Sim {
 
   // ------------------------------------------------------------ commands
 
-  /** Place an entity with top-left at (x, y). Returns the entity or an error message. */
-  place(type: EntityType, x: number, y: number, dir: Dir, useItem = true, mode?: 'in' | 'out'): Entity | string {
+  /**
+   * Place an entity with top-left at (x, y). Returns the entity or an error message.
+   * Rails: `link` is the direction of the rail to connect to (drag-building), `null` for no automatic
+   * links (blueprints set them explicitly), or undefined to join neighbouring track ends.
+   */
+  place(type: EntityType, x: number, y: number, dir: Dir, useItem = true, mode?: 'in' | 'out', link?: Dir | null): Entity | string {
     const err = this.canPlace(type, x, y, useItem);
     if (err) return err;
     if (type === 'offshore-pump') dir = this.pumpDir(x, y, dir)!;
@@ -524,11 +531,61 @@ export class Game implements Sim {
       }
     }
     const e = createEntity(type, this.nextId++, x, y, ENTITIES[type].rotatable ? dir : 0);
+    if (e instanceof TrainStop) e.name = this.newStationName();
     this.addEntity(e);
     if (e instanceof Underground) this.pairUnderground(e, mode);
+    if (e instanceof Rail) {
+      if (link !== undefined && link !== null) this.linkRails(e, link);
+      else if (link === undefined) this.autoLinkRail(e);
+    }
     this.topology++;
     this.recording?.push({ kind: 'place', id: e.id });
     return e;
+  }
+
+  // ------------------------------------------------------------ rails & trains
+
+  private railAt(x: number, y: number): Rail | null {
+    const e = this.entityAt(x, y);
+    return e instanceof Rail ? e : null;
+  }
+
+  /** Connect a rail to the rail next to it in direction `d` (both ways). */
+  linkRails(r: Rail, d: Dir): boolean {
+    const n = this.railAt(r.x + DX[d], r.y + DY[d]);
+    if (!n) return false;
+    r.links |= 1 << d;
+    n.links |= 1 << ((d + 2) % 4);
+    this.topology++;
+    return true;
+  }
+
+  /** A freshly tapped rail joins neighbouring track ends (rails with at most one connection). */
+  private autoLinkRail(r: Rail) {
+    const count = (m: number) => ((m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1));
+    for (const d of [0, 1, 2, 3] as Dir[]) {
+      const n = this.railAt(r.x + DX[d], r.y + DY[d]);
+      if (n && count(n.links) <= 1 && count(r.links) < 2) this.linkRails(r, d);
+    }
+  }
+
+  private newStationName(): string {
+    const names = new Set(this.trains.stationNames());
+    let i = 1;
+    while (names.has(`站点 ${i}`)) i++;
+    return `站点 ${i}`;
+  }
+
+  trainCarAt(x: number, y: number) {
+    return this.trains.stoppedCarAt(x, y);
+  }
+
+  /** Put a locomotive or cargo wagon from the backpack onto a rail. */
+  placeTrainCar(kind: CarKind, x: number, y: number, dir: Dir): Train | string {
+    if (this.player.count(kind) < 1) return `背包里没有${ITEMS[kind].name}`;
+    const t = this.trains.place(kind, x, y, dir);
+    if (typeof t !== 'string') this.player.remove(kind, 1);
+    return t;
   }
 
   // ------------------------------------------------------------ undo
@@ -608,6 +665,12 @@ export class Game implements Sim {
     const [ay, by] = [Math.min(y0, y1), Math.max(y0, y1)];
     const targets = new Set<Entity>();
     let cleared = 0;
+    let failed = 0;
+    // Trains first, so the rails under them can go too.
+    for (const t of [...this.trains.trains]) {
+      if (!t.tiles.some(([x, y]) => x >= ax && x <= bx && y >= ay && y <= by)) continue;
+      if (!this.trains.remove(t)) failed++;
+    }
     for (let y = ay; y <= by; y++) {
       for (let x = ax; x <= bx; x++) {
         const e = this.entityAt(x, y);
@@ -618,7 +681,6 @@ export class Game implements Sim {
       }
     }
     let removed = 0;
-    let failed = 0;
     for (const e of targets) {
       if (this.remove(e, true)) removed++;
       else failed++;
@@ -680,6 +742,14 @@ export class Game implements Sim {
     this.nextId = Math.max(this.nextId, e.id + 1);
     e.sim = this;
     if (ENTITIES[e.type].power) this.power.dirty = true;
+    // A restored rail (undo, load, upgrade) reconnects to the neighbours it was linked to.
+    if (e instanceof Rail) {
+      for (let d = 0; d < 4; d++) {
+        if (!e.linked(d)) continue;
+        const n = this.railAt(e.x + DX[d], e.y + DY[d]);
+        if (n) n.links |= 1 << ((d + 2) % 4);
+      }
+    }
     this.topology++;
   }
 
@@ -700,6 +770,10 @@ export class Game implements Sim {
    * `quiet` skips the per-entity message (bulk tools report a summary instead).
    */
   remove(e: Entity, quiet = false): boolean {
+    if (e instanceof Rail && this.trains.trainAt(e.x, e.y)) {
+      if (!quiet) this.events.push('铁轨上有火车，先拆除火车');
+      return false;
+    }
     const refund = this.removalRefund(e);
     if (!this.player.canAddAll(refund)) {
       if (!quiet) this.events.push(`背包空间不足，无法拆除${ENTITIES[e.type].name}`);
@@ -707,6 +781,12 @@ export class Game implements Sim {
     }
     this.recording?.push({ kind: 'remove', data: JSON.parse(JSON.stringify(e.serialize())), refund });
     this.upgrades.delete(e.id);
+    if (e instanceof Rail) {
+      for (let d = 0; d < 4; d++) {
+        const n = this.railAt(e.x + DX[d], e.y + DY[d]);
+        if (n) n.links &= ~(1 << ((d + 2) % 4));
+      }
+    }
     if (e instanceof Underground) {
       const p = e.partnerEntity(this);
       if (p) {
@@ -963,8 +1043,10 @@ export class Game implements Sim {
     }
     if (blocked) return null;
     this.removeGhost(gh);
-    const e = this.place(gh.type, gh.x, gh.y, gh.dir, useItem, gh.mode);
+    const e = this.place(gh.type, gh.x, gh.y, gh.dir, useItem, gh.mode, gh.links !== undefined ? null : undefined);
     if (typeof e === 'string') return e;
+    if (e instanceof Rail && gh.links) for (const d of [0, 1, 2, 3] as Dir[]) if (gh.links & (1 << d)) this.linkRails(e, d);
+    if (e instanceof TrainStop && gh.station) e.name = gh.station;
     if (e instanceof Assembler && gh.recipe && this.isUnlocked(gh.recipe)) e.setRecipe(gh.recipe);
     if ((e instanceof Splitter || e instanceof Inserter) && gh.filter) this.setFilter(e, gh.filter);
     if (e instanceof Chest && gh.limit !== undefined && gh.limit !== null) this.setChestLimit(e, gh.limit);
@@ -1212,6 +1294,7 @@ export class Game implements Sim {
     if (this.power.dirty) this.power.rebuild(this.entities.values());
     for (const e of this.entities.values()) e.update(this);
     this.power.tick(this.daylight());
+    this.trains.update();
     this.stats.tick();
     if ((this.ghosts.length || this.upgrades.size) && this.tick % BALANCE.ghostBuildTicks === 0) this.runDrone();
     // Robot work is not a player gesture: keep it out of any open undo step.

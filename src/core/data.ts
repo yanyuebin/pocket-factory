@@ -47,7 +47,9 @@ export type EntityType =
   | 'passive-provider-chest'
   | 'active-provider-chest'
   | 'storage-chest'
-  | 'requester-chest';
+  | 'requester-chest'
+  | 'rail'
+  | 'train-stop';
 
 /** Belt-like tiers: speed in tiles/second and underground range. */
 export const BELT_TIERS: Record<string, { speed: number; range: number; color: string }> = {
@@ -193,6 +195,10 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'active-provider-chest', name: '主动供货箱', short: '紫箱', color: '#9a4ac8', stack: 50, shape: 'building', place: 'active-provider-chest' },
   { id: 'storage-chest', name: '仓储箱', short: '黄箱', color: '#d8b83a', stack: 50, shape: 'building', place: 'storage-chest' },
   { id: 'requester-chest', name: '请求箱', short: '蓝箱', color: '#3a7ad8', stack: 50, shape: 'building', place: 'requester-chest' },
+  { id: 'rail', name: '铁轨', short: '轨', color: '#8a7a6a', stack: 100, shape: 'building', place: 'rail' },
+  { id: 'train-stop', name: '火车站', short: '站', color: '#d05a3a', stack: 10, shape: 'building', place: 'train-stop' },
+  { id: 'locomotive', name: '内燃机车', short: '机车', color: '#c0443a', stack: 5, shape: 'part' },
+  { id: 'cargo-wagon', name: '货运车厢', short: '车厢', color: '#8a9098', stack: 5, shape: 'part' },
 ];
 
 export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((d) => [d.id, d]));
@@ -267,6 +273,8 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
   'active-provider-chest': { type: 'active-provider-chest', name: '主动供货箱', size: 1, rotatable: false },
   'storage-chest': { type: 'storage-chest', name: '仓储箱', size: 1, rotatable: false },
   'requester-chest': { type: 'requester-chest', name: '请求箱', size: 1, rotatable: false },
+  rail: { type: 'rail', name: '铁轨', size: 1, rotatable: false },
+  'train-stop': { type: 'train-stop', name: '火车站', size: 1, rotatable: false },
 };
 
 export const BUILD_ORDER: EntityType[] = [
@@ -277,6 +285,8 @@ export const BUILD_ORDER: EntityType[] = [
   'fast-underground',
   'express-underground',
   'splitter',
+  'rail',
+  'train-stop',
   'inserter',
   'fast-inserter',
   'long-inserter',
@@ -383,6 +393,11 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('active-provider-chest', '主动供货箱', 'craft', 0.5, { 'steel-chest': 1, circuit: 3, 'advanced-circuit': 1 }, { 'active-provider-chest': 1 }),
     R('storage-chest', '仓储箱', 'craft', 0.5, { 'steel-chest': 1, circuit: 3, 'advanced-circuit': 1 }, { 'storage-chest': 1 }),
     R('requester-chest', '请求箱', 'craft', 0.5, { 'steel-chest': 1, circuit: 3, 'advanced-circuit': 1 }, { 'requester-chest': 1 }),
+    // ---- Trains
+    R('rail', '铁轨', 'craft', 0.5, { stone: 1, 'steel-plate': 1, 'iron-plate': 1 }, { rail: 2 }),
+    R('train-stop', '火车站', 'craft', 0.5, { circuit: 5, 'iron-plate': 6, 'steel-plate': 3 }, { 'train-stop': 1 }),
+    R('locomotive', '内燃机车', 'craft', 4, { engine: 20, circuit: 10, 'steel-plate': 30 }, { locomotive: 1 }),
+    R('cargo-wagon', '货运车厢', 'craft', 1, { 'iron-gear': 10, 'iron-plate': 20, 'steel-plate': 20 }, { 'cargo-wagon': 1 }),
     R('pole', '电线杆', 'craft', 0.5, { 'copper-cable': 2, 'iron-plate': 1 }, { pole: 2 }),
     R('lab', '研究中心', 'craft', 2, { circuit: 10, 'iron-gear': 10, belt: 4 }, { lab: 1 }),
     // ---- Endgame (oil, chemical science, rocket)
@@ -499,6 +514,7 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
       { id: 'construction-robotics', name: '建设机器人', desc: '解锁机器人指令平台、建设机器人、被动供货箱、仓储箱。指令平台 110x110 范围内的蓝图虚影由建设机器人用物流网络里的物品自动建造', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 100, time: 20, prereq: ['robotics'], unlocks: ['roboport', 'construction-robot', 'passive-provider-chest', 'storage-chest'] },
       { id: 'logistic-robotics', name: '物流机器人', desc: '解锁物流机器人和请求箱：物流机器人把供货箱/仓储箱里的物品送到请求箱（指令平台 50x50 范围内）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 150, time: 20, prereq: ['robotics'], unlocks: ['roboport', 'logistic-robot', 'passive-provider-chest', 'storage-chest', 'requester-chest'] },
       { id: 'logistic-system', name: '物流系统', desc: '解锁主动供货箱：放进去的物品会被机器人主动搬到仓储箱', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'yellow-science': 1 }, count: 200, time: 30, prereq: ['logistic-robotics', 'utility-science'], unlocks: ['active-provider-chest'] },
+      { id: 'railway', name: '铁路', desc: '解锁铁轨、火车站、内燃机车和货运车厢。火车按时刻表在车站之间自动运行，停站时机械臂可以装卸车厢、给机车加燃料', packs: { 'red-science': 1, 'green-science': 1 }, count: 75, time: 30, prereq: ['logistics-2', 'engine'], unlocks: ['rail', 'train-stop', 'locomotive', 'cargo-wagon'] },
       { id: 'mining-productivity-inf', name: '采矿产能（无限）', desc: '每级让所有采矿机和抽油机额外产出 +10%（不消耗矿藏）。可无限研究，每级成本递增', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1, 'white-science': 1 }, count: 100, time: 60, prereq: ['space-science', 'mining-productivity-2'], unlocks: [], infinite: true, miningProductivity: 0.1 },
     ] as Tech[]
   ).map((t) => [t.id, t]),
@@ -717,6 +733,17 @@ export const ROBOPORT = {
   maxRequests: 4,
   /** Ticks between dispatch passes. */
   schedule: 10,
+};
+
+/** Trains: speeds in tiles/tick. One car per rail tile. */
+export const TRAIN = {
+  maxSpeed: 0.2,
+  accel: 0.003,
+  brake: 0.006,
+  power: 600e3,
+  wagonSlots: 40,
+  /** Ticks between attempts to find / reserve a route. */
+  retry: 30,
 };
 
 export interface Goal {

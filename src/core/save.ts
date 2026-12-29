@@ -6,6 +6,7 @@ import { restoreEntity, RocketSilo } from './entities';
 import { Game } from './game';
 import type { CraftJob, ManualMine } from './game';
 import type { RobotTask } from './logistics';
+import type { TrainSystem } from './trains';
 import { chunkOf, tileKey } from './world';
 
 export const SAVE_VERSION = 1;
@@ -56,6 +57,7 @@ export interface SaveData {
   ghosts?: BpEntity[];
   /** Robots in flight (with their cargo). */
   robots?: RobotTask[];
+  trains?: ReturnType<TrainSystem['serialize']>;
   upgrades?: [number, EntityType][];
   blueprints?: Blueprint[];
   nextBlueprintId?: number;
@@ -87,6 +89,7 @@ export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
     stats: g.stats.serialize(),
     ghosts: g.ghosts,
     robots: g.logistics.serialize(),
+    trains: g.trains.serialize(),
     upgrades: [...g.upgrades],
     blueprints: g.blueprints,
     nextBlueprintId: g.nextBlueprintId,
@@ -126,6 +129,7 @@ export function deserialize(data: SaveData): Game {
   }
   for (const gh of data.ghosts ?? []) if (ENTITIES[gh.type]) g.placeGhost(gh);
   g.logistics.load(data.robots);
+  g.trains.load(data.trains);
   for (const [id, t] of data.upgrades ?? []) {
     const e = g.entities.get(id);
     if (e && canFastReplace(e.type, t)) g.upgrades.set(id, t);

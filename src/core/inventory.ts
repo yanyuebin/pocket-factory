@@ -80,6 +80,13 @@ export class Inventory {
     return this.items.size === 0;
   }
 
+  /** Nothing more can be added: every slot used and every stack complete. */
+  isFull(): boolean {
+    if (this.usedSlots() < this.slots) return false;
+    for (const [id, n] of this.items) if (n % stackOf(id) !== 0) return false;
+    return true;
+  }
+
   entries(): [string, number][] {
     const order = Object.keys(ITEMS);
     return [...this.items.entries()].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));

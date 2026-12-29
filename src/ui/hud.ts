@@ -15,6 +15,7 @@ import {
   POLE_SPECS,
   RADAR,
   ROBOPORT,
+  TRAIN,
   productivityAllowed,
   RECIPES,
   ROCKET_PART,
@@ -46,13 +47,17 @@ import {
   Boiler,
   OffshorePump,
   Radar,
+  Rail,
   Roboport,
   LogisticChest,
   SteamEngine,
+  TrainStop,
   STATUS_TEXT,
 } from '../core/entities';
 import { Game } from '../core/game';
 import type { AlertKind, UpgradeMode } from '../core/game';
+import { TRAIN_STATE_TEXT } from '../core/trains';
+import type { CarKind, Train, WaitCondition } from '../core/trains';
 import { OBSTACLE_LOOT, OBSTACLE_NAME, Terrain } from '../core/world';
 import type { InputHandlers } from '../input/input';
 import type { Overlay } from '../render/renderer';
@@ -60,12 +65,16 @@ import type { Overlay } from '../render/renderer';
 export type Tool =
   | { kind: 'hand' }
   | { kind: 'build'; type: EntityType }
+  | { kind: 'vehicle'; car: CarKind }
   | { kind: 'delete' }
   | { kind: 'decon' }
   | { kind: 'upgrade' }
   | { kind: 'bp-select' }
   | { kind: 'paste'; bp: Blueprint };
-type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research' | 'blueprints' | 'stats' | 'alerts';
+type Panel = 'none' | 'inventory' | 'entity' | 'menu' | 'research' | 'blueprints' | 'stats' | 'alerts' | 'train';
+
+const WAIT_TEXT: Record<WaitCondition, string> = { full: '装满', empty: '卸空', time: '等待' };
+const VEHICLES: CarKind[] = ['locomotive', 'cargo-wagon'];
 
 const ALERT_TEXT: Record<AlertKind, string> = {
   'no-power': '⚡ 没电 / 未接入电网',
@@ -94,7 +103,7 @@ function sparkline(values: number[], color: string): string {
 }
 
 /** 1x1 buildings that can be laid continuously by dragging. */
-const DRAG_TYPES = new Set<EntityType>([...BELT_TYPES, ...INSERTER_TYPES]);
+const DRAG_TYPES = new Set<EntityType>([...BELT_TYPES, ...INSERTER_TYPES, 'rail']);
 /** Items offered as splitter / filter-inserter filters: every item (raw materials first, buildings last). */
 const FILTER_ITEMS = Object.keys(ITEMS);
 
@@ -160,6 +169,8 @@ const TOOL_LABEL: Record<EntityType, string> = {
   'active-provider-chest': '主动供货',
   'storage-chest': '仓储箱',
   'requester-chest': '请求箱',
+  rail: '铁轨',
+  'train-stop': '火车站',
 };
 
 const ROLE_TEXT: Record<string, string> = {
@@ -196,7 +207,7 @@ export class Hud {
   dir: Dir = 1;
   panel: Panel = 'none';
   selected: Entity | null = null;
-  overlay: Overlay = { ghost: null, selected: null, deleteMode: false, showPower: false, bpPreview: null, selectRect: null };
+  overlay: Overlay = { ghost: null, selected: null, deleteMode: false, showPower: false, bpPreview: null, selectRect: null, train: null };
 
   private top: HTMLElement;
   private status: HTMLElement;
@@ -215,6 +226,7 @@ export class Hud {
   private upgradeMode: UpgradeMode = localStorage.getItem('pf-upgrade-mode') === 'max' ? 'max' : 'next';
   /** Requester chest: item picker for a new request is open. */
   private pickingRequest = false;
+  private selectedTrain: Train | null = null;
 
   constructor(
     private root: HTMLElement,
@@ -300,6 +312,8 @@ export class Hud {
     this.panel = 'none';
     this.selected = null;
     this.overlay.selected = null;
+    this.selectedTrain = null;
+    this.overlay.train = null;
     this.refresh(true);
   }
 
@@ -335,6 +349,7 @@ export class Hud {
       }
     }
     if (this.selected && !g.entities.has(this.selected.id)) this.closePanel();
+    else if (this.selectedTrain && !g.trains.trains.includes(this.selectedTrain)) this.closePanel();
     else if (this.selected && g.entities.get(this.selected.id) !== this.selected) {
       // Replaced in place (upgrade): follow the new entity.
       this.selected = this.overlay.selected = g.entities.get(this.selected.id)!;
@@ -506,6 +521,22 @@ export class Hud {
       return;
     }
     if (t.kind !== 'build') return;
+    if (t.type === 'rail') {
+      // Each new tile is linked to the one the finger came from; crossing an existing rail makes a junction.
+      const back = moveDir !== null ? (((moveDir + 2) % 4) as Dir) : undefined;
+      const existing = g.entityAt(tx, ty);
+      if (existing instanceof Rail) {
+        if (back !== undefined) g.linkRails(existing, back);
+        return;
+      }
+      if (existing) return;
+      const res = g.place('rail', tx, ty, 0, true, undefined, back);
+      if (typeof res === 'string' && g.player.count('rail') < 1) {
+        this.toast(res);
+        this.dragLast = null;
+      }
+      return;
+    }
     if (BELT_TYPES.has(t.type) && moveDir !== null) {
       this.dir = moveDir;
       // Turn the previous belt so the line connects around corners.
@@ -550,7 +581,22 @@ export class Hud {
       this.markUpgrades(tx, ty, tx, ty);
       return;
     }
+    if (t.kind === 'vehicle') {
+      const res = g.placeTrainCar(t.car, tx, ty, this.dir);
+      if (typeof res === 'string') this.toast(res);
+      else if (g.player.count(t.car) === 0) this.setTool({ kind: 'hand' });
+      return;
+    }
+    const train = g.trains.trainAt(tx, ty);
+    if (train && (t.kind === 'hand' || t.kind === 'build')) {
+      this.selectTrain(train);
+      return;
+    }
     if (t.kind === 'delete') {
+      if (train) {
+        if (g.trains.remove(train)) this.toast('已拆除火车');
+        return;
+      }
       if (e) {
         if (g.remove(e)) this.toast(`已拆除 ${ENTITIES[e.type].name}`);
       } else {
@@ -606,8 +652,20 @@ export class Hud {
   private select(e: Entity) {
     this.selected = e;
     this.overlay.selected = e;
+    this.selectedTrain = null;
+    this.overlay.train = null;
     this.panel = 'entity';
     this.pickingRequest = false;
+    if (this.tool.kind !== 'hand') this.tool = { kind: 'hand' };
+    this.refresh(true);
+  }
+
+  private selectTrain(t: Train) {
+    this.selected = null;
+    this.overlay.selected = null;
+    this.selectedTrain = t;
+    this.overlay.train = t;
+    this.panel = 'train';
     if (this.tool.kind !== 'hand') this.tool = { kind: 'hand' };
     this.refresh(true);
   }
@@ -892,6 +950,96 @@ export class Hud {
       case 'req-add':
         this.pickingRequest = true;
         break;
+      case 'train-fuel': {
+        const tr = this.selectedTrain;
+        if (!tr || !data.item) break;
+        let moved = 0;
+        for (const l of tr.locomotives) {
+          const room = ITEMS[data.item].stack - (l.burner!.item === data.item ? l.burner!.count : l.burner!.item ? ITEMS[data.item].stack : 0);
+          const n = Math.min(room, g.player.count(data.item));
+          for (let i = 0; i < n && l.insert(data.item); i++) {
+            g.player.remove(data.item, 1);
+            moved++;
+          }
+        }
+        if (!moved) this.toast('机车的燃料槽已满或放了别的燃料');
+        break;
+      }
+      case 'train-take': {
+        const tr = this.selectedTrain;
+        if (!tr || !data.item) break;
+        let moved = 0;
+        for (const w of tr.wagons) {
+          const n = Math.min(w.inv!.count(data.item), g.player.space(data.item));
+          if (n > 0) {
+            w.inv!.remove(data.item, n);
+            g.player.add(data.item, n);
+            moved += n;
+          }
+        }
+        if (!moved) this.toast('背包已满');
+        break;
+      }
+      case 'sch-add':
+        if (this.selectedTrain && data.name) {
+          this.selectedTrain.schedule.push({ station: data.name, wait: 'full', seconds: 30 });
+          if (this.selectedTrain.state === 'no-schedule') this.selectedTrain.state = 'depart';
+        }
+        break;
+      case 'sch-del':
+        if (this.selectedTrain) {
+          const tr = this.selectedTrain;
+          tr.schedule.splice(Number(data.i), 1);
+          if (tr.index >= tr.schedule.length) tr.index = 0;
+        }
+        break;
+      case 'sch-cond':
+        if (this.selectedTrain) {
+          const s = this.selectedTrain.schedule[Number(data.i)];
+          if (s) s.wait = s.wait === 'full' ? 'empty' : s.wait === 'empty' ? 'time' : 'full';
+        }
+        break;
+      case 'sch-sec':
+        if (this.selectedTrain) {
+          const s = this.selectedTrain.schedule[Number(data.i)];
+          if (s) s.seconds = Math.max(5, Math.min(600, s.seconds + Number(data.n)));
+        }
+        break;
+      case 'sch-go':
+        if (this.selectedTrain) g.trains.goTo(this.selectedTrain, Number(data.i));
+        break;
+      case 'train-manual':
+        if (this.selectedTrain) g.trains.setManual(this.selectedTrain, !this.selectedTrain.manual);
+        break;
+      case 'train-remove':
+        if (this.selectedTrain && g.trains.remove(this.selectedTrain)) {
+          this.toast('已拆除火车，车厢和货物已放回背包');
+          this.closePanel();
+          return;
+        }
+        break;
+      case 'stop-rename':
+        if (e instanceof TrainStop) {
+          const name = prompt('火车站名称：', e.name)?.trim();
+          if (name) {
+            // Keep schedules pointing at the renamed station.
+            for (const tr of g.trains.trains) for (const s of tr.schedule) if (s.station === e.name) s.station = name.slice(0, 30);
+            e.name = name.slice(0, 30);
+          }
+        }
+        break;
+      case 'tool-vehicle': {
+        const car = data.car as CarKind;
+        if (this.tool.kind === 'vehicle' && this.tool.car === car) this.setTool({ kind: 'hand' });
+        else if (g.player.count(car) < 1) {
+          if (g.craftableCount(car, 1) > 0 && g.craft(car)) this.toast(`背包里没有${ITEMS[car].name}，已加入制造队列`);
+          else this.toast(`没有${ITEMS[car].name}，材料也不够`);
+        } else {
+          this.setTool({ kind: 'vehicle', car });
+          this.toast(car === 'locomotive' ? '点击铁轨放置机车（⟳ 设置朝向）' : '点击火车前后相邻的铁轨挂上车厢');
+        }
+        break;
+      }
       case 'req-pick':
         if (e instanceof LogisticChest && data.item) g.setRequest(e, data.item, ITEMS[data.item].stack);
         this.pickingRequest = false;
@@ -1049,6 +1197,16 @@ export class Hud {
         `data-type="${type}"`,
       );
     }
+    for (const car of VEHICLES) {
+      const n = g.player.count(car);
+      if (!n && !g.isUnlocked(car)) continue;
+      html += btn(
+        'tool-vehicle',
+        `${icon(car)}<small>${car === 'locomotive' ? '机车' : '车厢'}</small><b class="badge ${n ? '' : 'zero'}">${fmt(n)}</b>`,
+        t.kind === 'vehicle' && t.car === car,
+        `data-car="${car}"`,
+      );
+    }
     html += btn('rotate', `<span class="emoji">⟳</span><small>${DIR_NAMES[this.dir]}</small>`, false);
     html += btn('undo', '<span class="emoji">↶</span><small>撤销</small>', false, g.canUndo() ? '' : 'disabled');
     html += btn('tool-delete', '<span class="emoji">🗑</span><small>拆除</small>', t.kind === 'delete');
@@ -1068,6 +1226,7 @@ export class Hud {
     if (this.panel === 'stats') return this.renderStats(g);
     if (this.panel === 'alerts') return this.renderAlerts();
     if (this.panel === 'entity' && this.selected) return this.renderEntity(g, this.selected);
+    if (this.panel === 'train' && this.selectedTrain) return this.renderTrain(g, this.selectedTrain);
     return '';
   }
 
@@ -1241,6 +1400,7 @@ export class Hud {
         <li>📡 地图：只有探索过的区域能看到和建造。雷达通电后会持续探索周围，并慢慢扫描更远的地方；点 🗺 打开大地图，点一下就能跳过去。</li>
         <li>💥 悬崖：不能手动清除，研究“悬崖炸药”后，背包里有炸药时点悬崖或用 ⬚ 框选即可炸开。</li>
         <li>🤖 机器人：机器人指令平台（放入机器人）覆盖范围内，物流机器人把供货箱/仓储箱的物品送到请求箱，建设机器人用网络物品建造蓝图虚影；点指令平台可从网络取货或存入背包物品。</li>
+        <li>🚂 火车：拖动铺铁轨（从已有铁轨开始拖可做岔路），铁轨上建火车站；点铁轨放机车、在火车前后挂车厢；点火车编辑时刻表（装满/卸空/等待 N 秒）。火车出发前会预留整段线路，单线上不会相撞；停站时铁轨旁的机械臂可以装卸货、加燃料。</li>
         <li>选中传送带/机械臂后，单指拖动可连续铺设，传送带会按拖动方向自动转弯。</li>
         <li>点击同类建筑可旋转；⟳ 设置放置方向。机械臂从背后抓取、放到箭头所指的前方。</li>
         <li>采矿机必须放在矿上，产物从黄色箭头一侧输出，可直接输出到熔炉或传送带。</li>
@@ -1302,6 +1462,52 @@ export class Hud {
       for (const m of have) html += `<button class="slot" data-act="mod-insert" data-item="${m}">${icon(m)}<b>${g.player.count(m)}</b><small>${esc(ITEMS[m].name)}</small></button>`;
       html += '</div>';
     }
+    return html;
+  }
+
+  /** Train: state, fuel, cargo and an editable schedule. */
+  private renderTrain(g: Game, t: Train): string {
+    const locos = t.locomotives;
+    const wagons = t.wagons;
+    const stop = t.schedule[t.index];
+    let html = `${this.head(`🚂 火车 #${t.id}`, `<span class="st">${TRAIN_STATE_TEXT[t.state]}</span>`)}
+      <div class="dim">机车 ${locos.length} · 车厢 ${wagons.length} · 速度 ${(t.speed * 60).toFixed(1)} 格/秒${stop ? ` · ${t.state === 'station' ? '停靠' : '前往'}「${esc(stop.station)}」` : ''}</div>`;
+    // Fuel
+    const fuel: Record<string, number> = {};
+    for (const l of locos) if (l.burner!.item) fuel[l.burner!.item] = (fuel[l.burner!.item] ?? 0) + l.burner!.count;
+    html += `<div class="section">燃料（机车会边开边烧）</div><div class="slots">`;
+    for (const [id, n] of Object.entries(fuel)) html += `<button class="slot" disabled>${icon(id)}<b>${n}</b><small>${esc(ITEMS[id].name)}</small></button>`;
+    for (const [id, n] of g.player.entries()) {
+      if (!ITEMS[id].fuel) continue;
+      html += `<button class="slot" data-act="train-fuel" data-item="${id}">${icon(id)}<b>${fmt(n)}</b><small>放入${esc(ITEMS[id].name)}</small></button>`;
+    }
+    html += '</div>';
+    // Cargo
+    if (wagons.length) {
+      const cargo: Record<string, number> = {};
+      let used = 0;
+      for (const w of wagons) {
+        used += w.inv!.usedSlots();
+        for (const [id, n] of w.inv!.items) cargo[id] = (cargo[id] ?? 0) + n;
+      }
+      html += `<div class="section">货物 ${used}/${wagons.length * TRAIN.wagonSlots} 格（点击取到背包）</div><div class="slots">`;
+      for (const [id, n] of Object.entries(cargo)) html += `<button class="slot" data-act="train-take" data-item="${id}">${icon(id)}<b>${fmt(n)}</b><small>${esc(ITEMS[id].name)}</small></button>`;
+      html += Object.keys(cargo).length ? '</div>' : '<span class="dim">空</span></div>';
+    }
+    // Schedule
+    html += `<div class="section">时刻表</div>`;
+    t.schedule.forEach((s, i) => {
+      html += `<div class="row stepper">${i === t.index ? '▶' : '　'}<span>${esc(s.station)}</span>
+        <button data-act="sch-cond" data-i="${i}">${WAIT_TEXT[s.wait]}${s.wait === 'time' ? ` ${s.seconds}秒` : ''}</button>
+        ${s.wait === 'time' ? `<button data-act="sch-sec" data-i="${i}" data-n="-5">−5</button><button data-act="sch-sec" data-i="${i}" data-n="5">＋5</button>` : ''}
+        <button data-act="sch-go" data-i="${i}">前往</button><button data-act="sch-del" data-i="${i}">✕</button></div>`;
+    });
+    const names = g.trains.stationNames();
+    html += names.length
+      ? `<div class="dim">添加车站：</div><div class="row wrap">${names.map((n) => `<button data-act="sch-add" data-name="${esc(n)}">＋ ${esc(n)}</button>`).join('')}</div>`
+      : '<div class="dim">还没有火车站。先在铁轨上建造火车站。</div>';
+    html += `<div class="row"><button class="wide" data-act="train-manual">${t.manual ? '▶ 切换为自动' : '⏸ 切换为手动（停车）'}</button>
+      <button class="wide danger" data-act="train-remove">拆除整列火车</button></div>`;
     return html;
   }
 
@@ -1474,6 +1680,13 @@ export class Hud {
           <button data-act="limit" data-n="1">＋</button><button data-act="limit" data-n="off">不限</button></div>`;
     } else if (e instanceof Roboport) {
       body += this.renderRoboport(g, e);
+    } else if (e instanceof TrainStop) {
+      const coming = g.trains.trains.filter((tr) => tr.schedule[tr.index]?.station === e.name).length;
+      body += `<div class="row stepper"><span>🚉 ${esc(e.name)}</span><button data-act="stop-rename">重命名</button></div>
+        <div class="dim">${coming} 列火车正开往这里。火车停在站台时，铁轨旁的机械臂可以装卸车厢、给机车加燃料。同名车站会被当作同一个目的地。</div>`;
+    } else if (e instanceof Rail) {
+      const dirs = [0, 1, 2, 3].filter((d) => e.linked(d)).map((d) => DIR_NAMES[d]);
+      body += `<div class="dim">连接方向：${dirs.join(' ') || '无'}。拖动铺设时会连成一条线；从已有铁轨上开始拖动可以做出岔路。</div>`;
     } else if (e instanceof Belt) {
       const lanes = [0, 1].map((l) => e.items.filter((i) => i.lane === l).length);
       body += `<div class="dim">方向 ${DIR_NAMES[e.dir]}${e.curve !== null ? '（弯道）' : ''} · 速度 ${(e.speed * 60).toFixed(2)} 格/秒 · 左车道 ${lanes[0]} 个 / 右车道 ${lanes[1]} 个物品</div>

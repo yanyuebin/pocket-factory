@@ -15,14 +15,17 @@ import {
   Lab,
   MiningDrill,
   OffshorePump,
+  Rail,
   Roboport,
   RocketSilo,
   SolarPanel,
   Splitter,
   SteamEngine,
+  TrainStop,
   Underground,
 } from '../core/entities';
 import type { Game } from '../core/game';
+import type { Train } from '../core/trains';
 import { hash2 } from '../core/noise';
 import { chunkKey, chunkOf, Terrain } from '../core/world';
 
@@ -59,6 +62,8 @@ export interface Overlay {
   bpPreview: { bp: Blueprint; x: number; y: number } | null;
   /** Rectangle being dragged out to create a blueprint, deconstruct or upgrade an area. */
   selectRect: { x0: number; y0: number; x1: number; y1: number; mode: 'copy' | 'decon' | 'upgrade' } | null;
+  /** Train whose panel is open (outlined). */
+  train: Train | null;
 }
 
 const STATUS_COLOR: Record<string, string> = {
@@ -118,12 +123,14 @@ export class Renderer {
       if (e.x + e.size >= x0 && e.x <= x1 && e.y + e.size >= y0 && e.y <= y1) visible.push(e);
     }
     if (overlay.showPower) this.drawCoverage(visible, overlay);
+    this.drawRails(visible.filter((e): e is Rail => e instanceof Rail));
     const belts = visible.filter((e): e is Belt => e instanceof Belt);
     this.drawBelts(belts, g.tick);
     for (const e of visible) if (e instanceof Splitter) this.drawSplitter(e, g.tick);
     for (const e of visible) if (e instanceof Underground) this.drawUnderground(e, g, g.tick);
     this.drawBeltItems(belts);
-    for (const e of visible) if (!(e instanceof Belt) && !(e instanceof Inserter) && !(e instanceof Splitter) && !(e instanceof Underground) && !isPole(e)) this.drawMachine(e, g.tick);
+    for (const e of visible) if (!(e instanceof Belt) && !(e instanceof Inserter) && !(e instanceof Splitter) && !(e instanceof Underground) && !(e instanceof Rail) && !isPole(e)) this.drawMachine(e, g.tick);
+    this.drawTrains(g, x0, y0, x1, y1, overlay.train);
     for (const e of visible) if (e instanceof Inserter) this.drawInserter(e);
     for (const e of visible) if (isPole(e)) this.drawPole(e);
     this.drawWires(g, x0, y0, x1, y1);
@@ -201,6 +208,136 @@ export class Renderer {
       this.ctx.beginPath();
       this.ctx.arc(gh.x + s / 2, gh.y + s / 2, POLE_SPECS[gh.type].reach, 0, Math.PI * 2);
       this.ctx.stroke();
+    }
+  }
+
+  /**
+   * Rails, batched: ballast, sleepers and two steel rails per connection. Two perpendicular links form
+   * a curve; three or four make a junction. Train stops get a platform and their name.
+   */
+  private drawRails(rails: Rail[]) {
+    if (!rails.length) return;
+    const ctx = this.ctx;
+    const ballast = new Path2D();
+    const sleepers = new Path2D();
+    const steel = new Path2D();
+    const G = 0.22; // half gauge
+    for (const r of rails) {
+      ballast.rect(r.x + 0.08, r.y + 0.08, 0.84, 0.84);
+      const cx = r.x + 0.5;
+      const cy = r.y + 0.5;
+      const dirs = [0, 1, 2, 3].filter((d) => r.linked(d));
+      if (dirs.length === 2 && (dirs[0] + dirs[1]) % 2 === 1) {
+        // Curve around the tile corner shared by both directions.
+        const [a, b] = dirs;
+        const kx = cx + (DX[a] + DX[b]) * 0.5;
+        const ky = cy + (DY[a] + DY[b]) * 0.5;
+        const a0 = Math.atan2(cy + DY[a] * 0.5 - ky, cx + DX[a] * 0.5 - kx);
+        let a1 = Math.atan2(cy + DY[b] * 0.5 - ky, cx + DX[b] * 0.5 - kx);
+        let delta = a1 - a0;
+        while (delta > Math.PI) delta -= 2 * Math.PI;
+        while (delta < -Math.PI) delta += 2 * Math.PI;
+        a1 = a0 + delta;
+        for (const rad of [0.5 - G, 0.5 + G]) {
+          steel.moveTo(kx + Math.cos(a0) * rad, ky + Math.sin(a0) * rad);
+          steel.arc(kx, ky, rad, a0, a1, delta < 0);
+        }
+        for (let k = 1; k <= 2; k++) {
+          const ang = a0 + (delta * k) / 3;
+          sleepers.moveTo(kx + Math.cos(ang) * 0.18, ky + Math.sin(ang) * 0.18);
+          sleepers.lineTo(kx + Math.cos(ang) * 0.82, ky + Math.sin(ang) * 0.82);
+        }
+        continue;
+      }
+      const segs = dirs.length ? dirs : [1, 3];
+      for (const d of segs) {
+        const px = -DY[d];
+        const py = DX[d];
+        for (const off of [-G, G]) {
+          steel.moveTo(cx + px * off, cy + py * off);
+          steel.lineTo(cx + DX[d] * 0.5 + px * off, cy + DY[d] * 0.5 + py * off);
+        }
+        for (const t of [0.17, 0.42]) {
+          const sx = cx + DX[d] * t;
+          const sy = cy + DY[d] * t;
+          sleepers.moveTo(sx - px * 0.34, sy - py * 0.34);
+          sleepers.lineTo(sx + px * 0.34, sy + py * 0.34);
+        }
+      }
+    }
+    ctx.fillStyle = '#4a4238';
+    ctx.fill(ballast);
+    ctx.strokeStyle = '#6b4a2e';
+    ctx.lineWidth = 0.09;
+    ctx.stroke(sleepers);
+    ctx.strokeStyle = '#b8bcc4';
+    ctx.lineWidth = 0.06;
+    ctx.stroke(steel);
+    for (const r of rails) {
+      if (!(r instanceof TrainStop)) continue;
+      ctx.fillStyle = '#d05a3a';
+      ctx.fillRect(r.x + 0.02, r.y + 0.02, 0.22, 0.22);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(r.x + 0.08, r.y + 0.08, 0.1, 0.1);
+      if (this.camera.zoom >= 18 && r.name) {
+        ctx.save();
+        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+        const [sx, sy] = this.camera.toScreen(r.x + 0.5, r.y);
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        const w = ctx.measureText(r.name).width + 8;
+        ctx.fillRect(sx - w / 2, sy - 18, w, 16);
+        ctx.fillStyle = '#ffd0b0';
+        ctx.fillText(r.name, sx, sy - 6);
+        ctx.restore();
+      }
+    }
+  }
+
+  /** Locomotives (red) and cargo wagons (grey, with a fill gauge), interpolated between tiles. */
+  private drawTrains(g: Game, x0: number, y0: number, x1: number, y1: number, selected: Train | null) {
+    const ctx = this.ctx;
+    for (const t of g.trains.trains) {
+      t.cars.forEach((car, i) => {
+        const p = g.trains.carPose(t, i);
+        if (p.x < x0 - 1 || p.x > x1 + 1 || p.y < y0 - 1 || p.y > y1 + 1) return;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.angle);
+        // Local frame: +x is the direction of travel.
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.fillRect(-0.44, -0.3, 0.92, 0.66);
+        if (car.kind === 'locomotive') {
+          ctx.fillStyle = '#b83a30';
+          ctx.fillRect(-0.46, -0.32, 0.92, 0.64);
+          ctx.fillStyle = '#2a2a30';
+          ctx.fillRect(-0.36, -0.22, 0.3, 0.44);
+          ctx.fillStyle = '#ffd24d';
+          ctx.beginPath();
+          ctx.moveTo(0.46, 0);
+          ctx.lineTo(0.3, -0.12);
+          ctx.lineTo(0.3, 0.12);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.fillStyle = '#7a8088';
+          ctx.fillRect(-0.46, -0.32, 0.92, 0.64);
+          const fill = car.inv!.usedSlots() / car.inv!.slots;
+          ctx.fillStyle = '#3a3e44';
+          ctx.fillRect(-0.38, -0.22, 0.76, 0.44);
+          if (fill > 0) {
+            ctx.fillStyle = '#d8b040';
+            ctx.fillRect(-0.38, -0.22, 0.76 * fill, 0.44);
+          }
+        }
+        if (t === selected) {
+          ctx.strokeStyle = '#4dd2ff';
+          ctx.lineWidth = 0.08;
+          ctx.strokeRect(-0.5, -0.36, 1, 0.72);
+        }
+        ctx.restore();
+      });
     }
   }
 

@@ -60,6 +60,15 @@ export interface Sim {
   radarNearby(radar: Entity): void;
   /** A radar finished scanning one distant chunk. */
   radarScan(radar: Entity): void;
+  /** Train car stopped at a station on this tile (inserters load/unload it through the rail). */
+  trainCarAt(x: number, y: number): ItemPort | null;
+}
+
+/** Anything inserters can put items into / take items from. */
+export interface ItemPort {
+  canAccept(item: string): boolean;
+  insert(item: string): boolean;
+  takeOutput(filter: (item: string) => boolean): string | null;
 }
 
 export type Status =
@@ -1836,6 +1845,55 @@ export class Radar extends Entity {
   }
 }
 
+// ---------------------------------------------------------------- Rails
+
+/**
+ * A rail tile. Connections to neighbouring rail tiles are implicit. While a train is stopped at a
+ * station, inserters next to the track reach the car standing on this tile through it.
+ */
+export class Rail extends Entity {
+  readonly type: EntityType = 'rail';
+  /** Connected neighbours as a bitmask of directions (1 << dir, 0=N 1=E 2=S 3=W). */
+  links = 0;
+
+  linked(d: number): boolean {
+    return (this.links & (1 << d)) !== 0;
+  }
+
+  private car(): ItemPort | null {
+    return this.sim?.trainCarAt(this.x, this.y) ?? null;
+  }
+  override canAccept(item: string) {
+    return this.car()?.canAccept(item) ?? false;
+  }
+  override insert(item: string) {
+    return this.car()?.insert(item) ?? false;
+  }
+  override takeOutput(filter: (item: string) => boolean) {
+    return this.car()?.takeOutput(filter) ?? null;
+  }
+  override serialize() {
+    return { ...super.serialize(), links: this.links };
+  }
+  override load(d: Record<string, any>) {
+    this.links = typeof d.links === 'number' ? d.links & 15 : 0;
+  }
+}
+
+/** A named rail tile where trains stop. */
+export class TrainStop extends Rail {
+  override readonly type: EntityType = 'train-stop';
+  name = '';
+
+  override serialize() {
+    return { ...super.serialize(), name: this.name };
+  }
+  override load(d: Record<string, any>) {
+    super.load(d);
+    this.name = typeof d.name === 'string' ? d.name : '';
+  }
+}
+
 // ---------------------------------------------------------------- Factory
 
 const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Dir) => Entity> = {
@@ -1883,6 +1941,8 @@ const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Di
   'active-provider-chest': ActiveProviderChest,
   'storage-chest': StorageChest,
   'requester-chest': RequesterChest,
+  rail: Rail,
+  'train-stop': TrainStop,
 };
 
 export function createEntity(type: EntityType, id: number, x: number, y: number, dir: Dir): Entity {
