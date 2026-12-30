@@ -55,6 +55,8 @@ export interface ManualMine {
   x: number;
   y: number;
   progress: number;
+  /** Ore mined so far in this batch (stops at BALANCE.manualMineBatch). Missing in older saves. */
+  done?: number;
 }
 
 const gridKey = (x: number, y: number) => (x + 32768) * 65536 + (y + 32768);
@@ -1283,7 +1285,7 @@ export class Game implements Sim {
       this.events.push('原油无法手动采集，需要抽油机');
       return false;
     }
-    this.manual = { x, y, progress: 0 };
+    this.manual = { x, y, progress: 0, done: 0 };
     return true;
   }
 
@@ -1412,5 +1414,10 @@ export class Game implements Sim {
     this.world.mine(m.x, m.y);
     this.player.add(item, 1);
     this.recordProduced(item);
+    m.done = (m.done ?? 0) + 1;
+    if (m.done >= BALANCE.manualMineBatch) {
+      this.manual = null;
+      this.events.push(`采集完成：${ITEMS[item].name} ×${m.done}（再点一次继续采）`);
+    }
   }
 }

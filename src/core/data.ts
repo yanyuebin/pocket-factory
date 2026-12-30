@@ -604,6 +604,8 @@ export const BALANCE = {
   /** Supply radius: a pole powers machines touching the (2r+1)x(2r+1) square around it. */
   poleSupply: 2,
   manualMineSeconds: 1,
+  /** One tap mines this many ores, then stops (tap again for more). */
+  manualMineBatch: 10,
   playerSlots: 80,
   chestSlots: 16,
   steelChestSlots: 32,

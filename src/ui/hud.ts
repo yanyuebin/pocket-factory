@@ -684,7 +684,7 @@ export class Hud {
     }
     if (g.setManualMine(tx, ty)) {
       const ob = g.world.obstacle(tx, ty);
-      this.toast(ob !== null ? `开始清除${OBSTACLE_NAME[ob]}` : `开始手动采集 ${ITEMS[g.world.resourceItem(tx, ty)!].name}`);
+      this.toast(ob !== null ? `开始清除${OBSTACLE_NAME[ob]}` : `开始手动采集 ${ITEMS[g.world.resourceItem(tx, ty)!].name}（采 ${BALANCE.manualMineBatch} 个后自动停）`);
       return;
     }
     if (this.panel !== 'none') this.closePanel();
@@ -1263,7 +1263,7 @@ export class Hud {
     if (g.manual) {
       const ob = g.world.obstacle(g.manual.x, g.manual.y);
       const item = ob !== null ? Object.keys(OBSTACLE_LOOT[ob])[0] : g.world.resourceItem(g.manual.x, g.manual.y);
-      html += `<div class="chip">${ob === Terrain.Tree ? '🪓 砍树' : ob !== null ? '⛏ 敲碎' : '⛏ 采集'} ${item ? icon(item) : ''}<div class="bar small" data-bar="mine"><i></i></div>
+      html += `<div class="chip">${ob === Terrain.Tree ? '🪓 砍树' : ob !== null ? '⛏ 敲碎' : '⛏ 采集'} ${item ? icon(item) : ''}${ob === null ? ` ${g.manual.done ?? 0}/${BALANCE.manualMineBatch}` : ''}<div class="bar small" data-bar="mine"><i></i></div>
         <button data-act="stop-mine">停止</button></div>`;
     }
     if (g.craftQueue.length) {

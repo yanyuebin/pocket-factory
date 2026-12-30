@@ -195,6 +195,15 @@ describe('hand crafting', () => {
     expect(g.player.count('stone')).toBe(3);
   });
 
+  it('one tap mines a batch of 10, then stops', () => {
+    const g = new Game(SEED);
+    g.setManualMine(6, 8);
+    run(g, 15);
+    expect(g.player.count('stone')).toBe(10);
+    expect(g.manual).toBeNull();
+    expect(g.events.some((e) => e.startsWith('采集完成'))).toBe(true);
+  });
+
   it('never destroys items when the backpack is full', () => {
     const g = new Game(SEED);
     g.player.slots = 2;
