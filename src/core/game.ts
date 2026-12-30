@@ -319,6 +319,37 @@ export class Game implements Sim {
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) this.charted.add(chunkKey(cx + dx, cy + dy));
   }
 
+  /**
+   * Explore by looking: chart one uncharted chunk inside the tile rectangle (the screen) that borders
+   * charted land, the one nearest the rectangle's centre. Panning into the fog keeps pushing it back,
+   * like walking there. Returns whether a chunk was charted.
+   */
+  explore(x0: number, y0: number, x1: number, y1: number): boolean {
+    const [ca, cb] = [chunkOf(Math.min(x0, x1)), chunkOf(Math.max(x0, x1))];
+    const [ra, rb] = [chunkOf(Math.min(y0, y1)), chunkOf(Math.max(y0, y1))];
+    // Zoomed far out (e.g. a big desktop window) only the area near the centre counts.
+    const mx = chunkOf((x0 + x1) / 2);
+    const my = chunkOf((y0 + y1) / 2);
+    let best: [number, number] | null = null;
+    let bestD = Infinity;
+    for (let cy = Math.max(ra, my - 3); cy <= Math.min(rb, my + 3); cy++) {
+      for (let cx = Math.max(ca, mx - 3); cx <= Math.min(cb, mx + 3); cx++) {
+        if (this.charted.has(chunkKey(cx, cy))) continue;
+        let border = false;
+        for (let dy = -1; dy <= 1 && !border; dy++) for (let dx = -1; dx <= 1 && !border; dx++) if (this.charted.has(chunkKey(cx + dx, cy + dy))) border = true;
+        if (!border) continue;
+        const d = (cx - mx) ** 2 + (cy - my) ** 2;
+        if (d < bestD) {
+          bestD = d;
+          best = [cx, cy];
+        }
+      }
+    }
+    if (!best) return false;
+    this.charted.add(chunkKey(best[0], best[1]));
+    return true;
+  }
+
   private radarChunk(radar: Entity): [number, number] {
     return [chunkOf(radar.x + 1), chunkOf(radar.y + 1)];
   }
@@ -483,7 +514,7 @@ export class Game implements Sim {
       [x + size - 1, y],
       [x, y + size - 1],
     ]) {
-      if (!this.isCharted(cx, cy)) return '这里还没探索（建雷达来扩大地图）';
+      if (!this.isCharted(cx, cy)) return '这里还没探索（把画面停在黑色区域边上会慢慢探开，或建雷达）';
     }
     for (let dy = 0; dy < size; dy++) {
       for (let dx = 0; dx < size; dx++) {

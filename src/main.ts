@@ -167,6 +167,7 @@ function catchUp(ticks: number, done: () => void) {
 
 let last = performance.now();
 let acc = 0;
+let lastExplore = 0;
 const STEP = 1000 / TPS;
 function frame(now: number) {
   acc += Math.min(now - last, 250);
@@ -178,6 +179,14 @@ function frame(now: number) {
     n++;
   }
   if (n === 8 || catchingUp) acc = 0;
+  // The view is the player's eyes: looking at the fog edge slowly explores it.
+  if (!catchingUp && now - lastExplore > 400) {
+    lastExplore = now;
+    const c = renderer.camera;
+    const [x0, y0] = c.toWorld(0, 0);
+    const [x1, y1] = c.toWorld(c.w, c.h);
+    game.explore(Math.floor(x0), Math.floor(y0), Math.floor(x1), Math.floor(y1));
+  }
   renderer.draw(hud.overlay);
   hud.frame(now);
   if (hud.showMinimap && now - lastMinimap > 400) {

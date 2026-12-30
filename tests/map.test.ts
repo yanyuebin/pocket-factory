@@ -46,6 +46,20 @@ describe('map charting', () => {
     expect(g.setManualMine(130, 0)).toBe(false);
   });
 
+  it('looking at the fog edge explores it one chunk at a time, only next to charted land', () => {
+    const g = new Game(SEED);
+    // Screen over chunks (4..5, 0): chunk 4 borders the start area, chunk 5 doesn't yet.
+    const view = [140, 5, 180, 25] as const;
+    expect(g.explore(...view)).toBe(true);
+    expect(g.isCharted(140, 10)).toBe(true);
+    expect(g.isCharted(170, 10)).toBe(false);
+    expect(g.explore(...view)).toBe(true);
+    expect(g.isCharted(170, 10)).toBe(true);
+    expect(g.explore(...view)).toBe(false);
+    // A view deep in the fog with nothing charted nearby explores nothing.
+    expect(g.explore(1000, 1000, 1040, 1040)).toBe(false);
+  });
+
   it('radars chart their surroundings while powered and slowly scan further out', () => {
     const g = new Game(SEED);
     const r = radarAt(g, 90, 0); // chunk (2, 0)

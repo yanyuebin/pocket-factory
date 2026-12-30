@@ -679,7 +679,7 @@ export class Hud {
       return;
     }
     if (!g.isCharted(tx, ty)) {
-      this.toast('这里还没探索（建雷达来扩大地图）');
+      this.toast('这里还没探索：把画面停在黑色区域边上会慢慢探开（也可以建雷达）');
       return;
     }
     if (g.setManualMine(tx, ty)) {
