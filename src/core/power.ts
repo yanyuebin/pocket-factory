@@ -98,7 +98,7 @@ export class PowerSystem {
       if (!pole) continue;
       const net = pole.net!;
       e.net = net;
-      if (e.type === 'generator' || e.type === 'steam-engine') net.generators.push(e as PowerSource);
+      if (e.type === 'generator' || e.type === 'steam-engine' || e.type === 'steam-turbine') net.generators.push(e as PowerSource);
       else if (e.type === 'solar-panel') net.solars.push(e);
       else if (e.type === 'accumulator') net.accumulators.push(e as Accumulator);
       else net.consumers.push(e);

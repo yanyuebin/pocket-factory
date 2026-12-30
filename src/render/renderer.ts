@@ -1,4 +1,4 @@
-import { ACCUMULATOR, BALANCE, BEACON, BELT_TIERS, DX, DY, ENTITIES, ITEMS, OIL_CODE, POLE_SPECS, RECIPES, RESOURCE_COLORS, ROBOPORT } from '../core/data';
+import { ACCUMULATOR, BALANCE, BEACON, BELT_TIERS, DX, DY, ENTITIES, ITEMS, NUCLEAR, OIL_CODE, POLE_SPECS, RECIPES, RESOURCE_COLORS, ROBOPORT, URANIUM_CODE } from '../core/data';
 import type { Dir, EntityType } from '../core/data';
 import type { Blueprint } from '../core/blueprint';
 import {
@@ -8,16 +8,21 @@ import {
   Belt,
   Boiler,
   BurnerDrill,
+  ConstantCombinator,
   Entity,
   Furnace,
   Generator,
+  HeatEntity,
+  HeatExchanger,
   Inserter,
   Lab,
   MiningDrill,
+  NuclearReactor,
   OffshorePump,
   Rail,
   Roboport,
   RocketSilo,
+  SmallLamp,
   SolarPanel,
   Splitter,
   SteamEngine,
@@ -64,6 +69,8 @@ export interface Overlay {
   selectRect: { x0: number; y0: number; x1: number; y1: number; mode: 'copy' | 'decon' | 'upgrade' } | null;
   /** Train whose panel is open (outlined). */
   train: Train | null;
+  /** Building a circuit wire is being drawn from. */
+  wireFrom: Entity | null;
 }
 
 const STATUS_COLOR: Record<string, string> = {
@@ -72,6 +79,8 @@ const STATUS_COLOR: Record<string, string> = {
   depleted: '#888',
   'no-recipe': '#ffb020',
   'no-research': '#ffb020',
+  'no-water': '#4da3ff',
+  cold: '#4da3ff',
 };
 const POWER_WARN = new Set(['no-power', 'disconnected']);
 const isPole = (e: Entity) => ENTITIES[e.type].power === 'pole';
@@ -134,8 +143,9 @@ export class Renderer {
     for (const e of visible) if (e instanceof Inserter) this.drawInserter(e);
     for (const e of visible) if (isPole(e)) this.drawPole(e);
     this.drawWires(g, x0, y0, x1, y1);
+    this.drawCircuitWires(g, x0, y0, x1, y1, overlay.wireFrom);
     this.drawRobots(g, x0, y0, x1, y1);
-    this.drawNight(g);
+    this.drawNight(g, visible);
     this.drawGhosts(g, x0, y0, x1, y1);
 
     if (g.manual) {
@@ -386,8 +396,8 @@ export class Renderer {
     this.ctx.strokeRect(x - r, y - r, side, side);
   }
 
-  /** Darken the world at night. */
-  private drawNight(g: Game) {
+  /** Darken the world at night; lit lamps glow through it. */
+  private drawNight(g: Game, visible: Entity[]) {
     const dark = 1 - g.daylight();
     if (dark <= 0.01) return;
     const ctx = this.ctx;
@@ -396,6 +406,45 @@ export class Renderer {
     ctx.fillStyle = `rgba(8,12,40,${(dark * 0.55).toFixed(3)})`;
     ctx.fillRect(0, 0, this.camera.w, this.camera.h);
     ctx.restore();
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const e of visible) {
+      if (!(e instanceof SmallLamp) || !e.lit) continue;
+      const grad = ctx.createRadialGradient(e.x + 0.5, e.y + 0.5, 0.2, e.x + 0.5, e.y + 0.5, 4);
+      grad.addColorStop(0, `rgba(255,230,160,${(0.45 * dark).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(255,230,160,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(e.x - 3.5, e.y - 3.5, 8, 8);
+    }
+    ctx.restore();
+  }
+
+  /** Red circuit wires between building centres, and the building a new wire starts from. */
+  private drawCircuitWires(g: Game, x0: number, y0: number, x1: number, y1: number, from: Entity | null) {
+    const ctx = this.ctx;
+    ctx.strokeStyle = 'rgba(230,60,60,0.9)';
+    ctx.lineWidth = 0.05;
+    ctx.beginPath();
+    for (const [ia, ib] of g.circuit.wires) {
+      const a = g.entities.get(ia);
+      const b = g.entities.get(ib);
+      if (!a || !b) continue;
+      if (Math.max(a.x, b.x) < x0 || Math.min(a.x, b.x) > x1 || Math.max(a.y, b.y) < y0 || Math.min(a.y, b.y) > y1) continue;
+      const ax = a.x + a.size / 2;
+      const ay = a.y + a.size / 2 - 0.15;
+      const bx = b.x + b.size / 2;
+      const by = b.y + b.size / 2 - 0.15;
+      ctx.moveTo(ax, ay);
+      ctx.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2 + Math.min(1, 0.2 + Math.hypot(bx - ax, by - ay) * 0.05), bx, by);
+    }
+    ctx.stroke();
+    if (from && g.entities.has(from.id)) {
+      ctx.strokeStyle = '#ff5a5a';
+      ctx.lineWidth = 0.08;
+      ctx.setLineDash([0.15, 0.1]);
+      ctx.strokeRect(from.x + 0.04, from.y + 0.04, from.size - 0.08, from.size - 0.08);
+      ctx.setLineDash([]);
+    }
   }
 
   /** Point where wires attach to a pole. */
@@ -547,7 +596,7 @@ export class Renderer {
           if (detail) {
             const amount = w.resourceAmount(x, y);
             const dots = amount > 600 ? 3 : amount > 200 ? 2 : 1;
-            ctx.fillStyle = code === 3 ? '#3a3a40' : 'rgba(255,255,255,0.22)';
+            ctx.fillStyle = code === 3 ? '#3a3a40' : code === URANIUM_CODE ? 'rgba(170,255,120,0.6)' : 'rgba(255,255,255,0.22)';
             for (let i = 0; i < dots; i++) {
               const px = x + 0.2 + 0.6 * hash2(x, y, 11 + i);
               const py = y + 0.2 + 0.6 * hash2(x, y, 23 + i);
@@ -1109,13 +1158,25 @@ export class Renderer {
       case 'assembler-2':
       case 'assembler-3':
       case 'refinery':
-      case 'chemical-plant': {
+      case 'chemical-plant':
+      case 'centrifuge': {
         const a = e as Assembler;
         if (e.type === 'assembler-2') this.box(e.x, e.y, s, '#3d6e6a', '#56968f');
         else if (e.type === 'assembler-3') this.box(e.x, e.y, s, '#5a6a2a', '#7a8a3a');
         else if (e.type === 'refinery') this.box(e.x, e.y, s, '#5e4a36', '#8a6c4e');
         else if (e.type === 'chemical-plant') this.box(e.x, e.y, s, '#355e4a', '#4f8a6a');
+        else if (e.type === 'centrifuge') this.box(e.x, e.y, s, '#3a4a36', '#5a7a52');
         else this.box(e.x, e.y, s, '#4a5f7c', '#6683a8');
+        if (e.type === 'centrifuge') {
+          // Spinning drums
+          ctx.strokeStyle = working ? '#9cf04a' : '#6a7a62';
+          ctx.lineWidth = 0.1;
+          for (const [cx, cy] of [[0.7, 0.7], [2.3, 0.7], [0.7, 2.3], [2.3, 2.3]] as const) {
+            ctx.beginPath();
+            ctx.arc(e.x + cx, e.y + cy, 0.32, working ? tick * 0.3 : 0, (working ? tick * 0.3 : 0) + Math.PI * 1.5);
+            ctx.stroke();
+          }
+        }
         if (e.type === 'refinery') {
           // Distillation columns
           ctx.fillStyle = '#c0a37a';
@@ -1293,14 +1354,16 @@ export class Renderer {
         }
         break;
       }
-      case 'steam-engine': {
+      case 'steam-engine':
+      case 'steam-turbine': {
         const se = e as SteamEngine;
-        this.box(e.x, e.y, s, '#4e5048', '#6c7064');
+        if (e.type === 'steam-turbine') this.box(e.x, e.y, s, '#4a5a5e', '#6a8088');
+        else this.box(e.x, e.y, s, '#4e5048', '#6c7064');
         ctx.fillStyle = '#3a3c36';
         ctx.fillRect(e.x + 0.3, e.y + 1.2, 2.4, 0.6); // piston housing
         ctx.save();
         ctx.translate(e.x + 1.5, e.y + 1.5);
-        ctx.rotate(se.output > 0 ? tick * 0.15 * Math.min(1, se.output / 300e3) : 0);
+        ctx.rotate(se.output > 0 ? tick * 0.15 * Math.min(1, se.output / (se.maxPower / 3)) : 0);
         ctx.strokeStyle = '#c8c0a0';
         ctx.lineWidth = 0.1;
         ctx.beginPath();
@@ -1356,6 +1419,86 @@ export class Renderer {
         ctx.fill();
         break;
       }
+      case 'nuclear-reactor': {
+        const r = e as NuclearReactor;
+        this.box(e.x, e.y, s, '#3a4436', '#56604e');
+        ctx.fillStyle = '#20261e';
+        ctx.fillRect(e.x + 0.75, e.y + 0.75, 1.5, 1.5);
+        const heat = this.heatColor(r.temp);
+        const glow = r.energy > 0 ? 0.6 + 0.4 * Math.sin(tick * 0.08 + e.id) : 0.25;
+        ctx.fillStyle = r.energy > 0 ? `rgba(120,255,90,${glow.toFixed(2)})` : '#2e3a2a';
+        ctx.beginPath();
+        ctx.arc(e.x + 1.5, e.y + 1.5, 0.55, 0, Math.PI * 2);
+        ctx.fill();
+        // Heat connection pads on every side, tinted by temperature.
+        ctx.fillStyle = heat;
+        for (const [px, py, w, h] of [[1.2, 0, 0.6, 0.2], [1.2, 2.8, 0.6, 0.2], [0, 1.2, 0.2, 0.6], [2.8, 1.2, 0.2, 0.6]] as const) ctx.fillRect(e.x + px, e.y + py, w, h);
+        break;
+      }
+      case 'heat-pipe': {
+        const hp = e as HeatEntity;
+        ctx.fillStyle = '#4a3a2e';
+        ctx.fillRect(e.x + 0.3, e.y + 0.3, 0.4, 0.4);
+        ctx.fillStyle = this.heatColor(hp.temp);
+        ctx.fillRect(e.x + 0.38, e.y + 0.38, 0.24, 0.24);
+        const g = this.game();
+        ctx.fillStyle = '#4a3a2e';
+        for (let d = 0; d < 4; d++) {
+          if (!(g.entityAt(e.x + DX[d], e.y + DY[d]) instanceof HeatEntity)) continue;
+          if (d === 0) ctx.fillRect(e.x + 0.3, e.y, 0.4, 0.32);
+          else if (d === 1) ctx.fillRect(e.x + 0.68, e.y + 0.3, 0.32, 0.4);
+          else if (d === 2) ctx.fillRect(e.x + 0.3, e.y + 0.68, 0.4, 0.32);
+          else ctx.fillRect(e.x, e.y + 0.3, 0.32, 0.4);
+        }
+        ctx.fillStyle = this.heatColor(hp.temp);
+        for (let d = 0; d < 4; d++) {
+          if (!(g.entityAt(e.x + DX[d], e.y + DY[d]) instanceof HeatEntity)) continue;
+          if (d === 0) ctx.fillRect(e.x + 0.42, e.y, 0.16, 0.4);
+          else if (d === 1) ctx.fillRect(e.x + 0.6, e.y + 0.42, 0.4, 0.16);
+          else if (d === 2) ctx.fillRect(e.x + 0.42, e.y + 0.6, 0.16, 0.4);
+          else ctx.fillRect(e.x, e.y + 0.42, 0.4, 0.16);
+        }
+        break;
+      }
+      case 'heat-exchanger': {
+        const hx = e as HeatExchanger;
+        this.box(e.x, e.y, s, '#5a4436', '#7e5e48');
+        ctx.fillStyle = this.heatColor(hx.temp);
+        ctx.fillRect(e.x + 0.3, e.y + 1.2, 1.4, 0.4);
+        ctx.fillStyle = '#9aa4ae';
+        ctx.fillRect(e.x + 0.85, e.y + 0.2, 0.3, 0.6);
+        if (hx.output > 0) {
+          const puff = (tick * 0.04 + e.id) % 1;
+          ctx.fillStyle = `rgba(230,230,235,${(0.5 * (1 - puff)).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(e.x + 1 + puff * 0.2, e.y + 0.15 - puff * 0.4, 0.12 + puff * 0.18, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 'constant-combinator': {
+        const c = e as ConstantCombinator;
+        ctx.fillStyle = '#5a4a32';
+        ctx.fillRect(e.x + 0.12, e.y + 0.12, 0.76, 0.76);
+        ctx.fillStyle = '#1e1a14';
+        ctx.fillRect(e.x + 0.22, e.y + 0.22, 0.56, 0.36);
+        if (c.signals.length) this.drawItem(c.signals[0].item, e.x + 0.5, e.y + 0.4, 0.15);
+        ctx.fillStyle = c.signals.length ? '#ff5a5a' : '#6a4a3a';
+        ctx.fillRect(e.x + 0.3, e.y + 0.68, 0.4, 0.1);
+        break;
+      }
+      case 'small-lamp': {
+        const l = e as SmallLamp;
+        ctx.fillStyle = '#5c6066';
+        ctx.beginPath();
+        ctx.arc(e.x + 0.5, e.y + 0.5, 0.34, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = l.lit ? '#fff2b0' : '#3a3a34';
+        ctx.beginPath();
+        ctx.arc(e.x + 0.5, e.y + 0.5, 0.24, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
       default:
         break;
     }
@@ -1386,6 +1529,13 @@ export class Renderer {
       ctx.fillRect(e.x + s - 0.27, e.y + 0.31, 0.04, 0.04);
       ctx.globalAlpha = 1;
     }
+  }
+
+  /** Dull grey when cold, through red and orange to bright yellow at 1000°C. */
+  private heatColor(temp: number): string {
+    const t = Math.max(0, Math.min(1, (temp - NUCLEAR.ambient) / (NUCLEAR.maxTemp - NUCLEAR.ambient)));
+    if (t < 0.05) return '#5a5048';
+    return `rgb(${Math.round(120 + 135 * Math.min(1, t * 2))},${Math.round(60 + 170 * Math.max(0, t - 0.4))},${Math.round(40 + 60 * Math.max(0, t - 0.8))})`;
   }
 
   private spinner(cx: number, cy: number, tick: number, color: string) {

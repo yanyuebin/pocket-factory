@@ -4,6 +4,7 @@ import {
   BELT_TIERS,
   canFastReplace,
   canMineCode,
+  CIRCUIT,
   daylightAt,
   DEFAULT_RECIPES,
   DX,
@@ -24,12 +25,15 @@ import {
   TPS,
   UNDERGROUND_TIER,
   upgradeChain,
+  URANIUM_CODE,
 } from './data';
 import type { Dir, EntityType, Goal, Tech } from './data';
 import { decodeBlueprint, makeBlueprint } from './blueprint';
 import type { Blueprint, BpEntity } from './blueprint';
-import { Assembler, Beacon, Boiler, BurnerDrill, Chest, createEntity, Entity, Furnace, Generator, Inserter, LogisticChest, Rail, restoreEntity, Roboport, RocketSilo, Splitter, TrainStop, Underground } from './entities';
+import { Assembler, Beacon, Boiler, BurnerDrill, Chest, ConstantCombinator, createEntity, Entity, Furnace, Generator, Inserter, LogisticChest, Rail, restoreEntity, Roboport, RocketSilo, Splitter, TrainStop, Underground } from './entities';
 import type { Sim, Slot, Status } from './entities';
+import { CircuitSystem, COND_TYPES, WIRE_TYPES, wireInReach } from './circuit';
+import type { CircuitCond } from './circuit';
 import { Inventory } from './inventory';
 import { LogisticSystem } from './logistics';
 import { TrainSystem } from './trains';
@@ -58,7 +62,7 @@ const gridKey = (x: number, y: number) => (x + 32768) * 65536 + (y + 32768);
 /** One reversible player action. A gesture (tap, drag, paste) is a list of these. */
 type UndoOp =
   | { kind: 'place'; id: number }
-  | { kind: 'remove'; data: Record<string, unknown>; refund: Record<string, number> }
+  | { kind: 'remove'; data: Record<string, unknown>; refund: Record<string, number>; wires?: number[] }
   | { kind: 'rotate'; id: number; dir: Dir }
   | { kind: 'ghost'; ghost: BpEntity }
   | { kind: 'replace'; id: number; oldType: EntityType }
@@ -149,6 +153,7 @@ export class Game implements Sim {
   readonly power = new PowerSystem();
   readonly logistics: LogisticSystem = new LogisticSystem(this);
   readonly trains: TrainSystem = new TrainSystem(this);
+  readonly circuit = new CircuitSystem((id) => this.entities.get(id));
   readonly unlocked = new Set<string>(DEFAULT_RECIPES);
   readonly researched = new Set<string>();
   /** Completed units per tech (kept when switching research). */
@@ -492,14 +497,18 @@ export class Game implements Sim {
       const off = (def.miningArea - size) / 2;
       const mines = def.mines ?? 'ore';
       let hasOre = false;
+      let uranium = false;
       for (let dy = 0; dy < def.miningArea && !hasOre; dy++) {
         for (let dx = 0; dx < def.miningArea && !hasOre; dx++) {
           const tx = x - off + dx;
           const ty = y - off + dy;
-          if (this.world.resourceAmount(tx, ty) > 0 && canMineCode(mines, this.world.resourceCode(tx, ty))) hasOre = true;
+          if (this.world.resourceAmount(tx, ty) <= 0) continue;
+          const code = this.world.resourceCode(tx, ty);
+          if (canMineCode(mines, code)) hasOre = true;
+          else if (code === URANIUM_CODE) uranium = true;
         }
       }
-      if (!hasOre) return mines === 'oil' ? '抽油机必须放在原油井上' : '采矿机必须放在矿上';
+      if (!hasOre) return mines === 'oil' ? '抽油机必须放在原油井上' : uranium ? '铀矿只能用电力采矿机开采' : '采矿机必须放在矿上';
     }
     return null;
   }
@@ -654,6 +663,12 @@ export class Game implements Sim {
           e.partner = null;
           this.pairUnderground(e, e.mode);
         }
+        // Reconnect the wires that came back as items; ones whose partner is gone stay in the backpack.
+        for (const id of op.wires ?? []) {
+          const p = this.entities.get(id);
+          if (p && wireInReach(e, p)) this.circuit.connect(e, p);
+          else this.player.add('red-wire', 1);
+        }
         return true;
       }
     }
@@ -750,14 +765,17 @@ export class Game implements Sim {
         if (n) n.links |= 1 << ((d + 2) % 4);
       }
     }
+    this.circuit.markDirty();
     this.topology++;
   }
 
-  /** Everything the player gets back when removing `e` (the entity itself, its contents, tunnel items). */
+  /** Everything the player gets back when removing `e` (the entity itself, its contents, tunnel items, wires). */
   private removalRefund(e: Entity): Record<string, number> {
     const refund = { ...e.contents() };
     refund[e.type] = (refund[e.type] ?? 0) + 1;
     for (const m of e.modules) refund[m] = (refund[m] ?? 0) + 1;
+    const wires = this.circuit.partners(e.id).length;
+    if (wires) refund['red-wire'] = (refund['red-wire'] ?? 0) + wires;
     if (e instanceof Underground && e.mode === 'out') {
       for (const it of e.partnerEntity(this)?.items ?? []) if (it.pos > 1) refund[it.item] = (refund[it.item] ?? 0) + 1;
     }
@@ -779,8 +797,9 @@ export class Game implements Sim {
       if (!quiet) this.events.push(`背包空间不足，无法拆除${ENTITIES[e.type].name}`);
       return false;
     }
-    this.recording?.push({ kind: 'remove', data: JSON.parse(JSON.stringify(e.serialize())), refund });
+    this.recording?.push({ kind: 'remove', data: JSON.parse(JSON.stringify(e.serialize())), refund, wires: this.circuit.partners(e.id) });
     this.upgrades.delete(e.id);
+    this.circuit.removeEntity(e.id);
     if (e instanceof Rail) {
       for (let d = 0; d < 4; d++) {
         const n = this.railAt(e.x + DX[d], e.y + DY[d]);
@@ -818,6 +837,46 @@ export class Game implements Sim {
 
   setFilter(e: Splitter | Inserter, item: string | null) {
     e.filter = item && ITEMS[item] ? item : null;
+  }
+
+  // ------------------------------------------------------------ circuit network
+
+  /**
+   * Wire two buildings together (costs one 电路导线), or unwire them if already connected (refunds it).
+   * Returns a message for the player and whether anything changed.
+   */
+  toggleWire(a: Entity, b: Entity): { ok: boolean; msg: string } {
+    if (a === b) return { ok: false, msg: '请选择另一个建筑' };
+    if (!WIRE_TYPES.has(a.type) || !WIRE_TYPES.has(b.type)) return { ok: false, msg: '只能连接箱子、传送带、机械臂、常量运算器和小灯' };
+    if (this.circuit.connected(a, b)) {
+      if (!this.player.canAddAll({ 'red-wire': 1 })) return { ok: false, msg: '背包已满，无法收回导线' };
+      this.circuit.disconnect(a, b);
+      this.player.add('red-wire', 1);
+      return { ok: true, msg: '已断开导线' };
+    }
+    if (!wireInReach(a, b)) return { ok: false, msg: `太远了（导线最长 ${CIRCUIT.reach} 格）` };
+    if (this.player.count('red-wire') < 1) return { ok: false, msg: '背包里没有电路导线' };
+    this.player.remove('red-wire', 1);
+    this.circuit.connect(a, b);
+    return { ok: true, msg: `已连接：${ENTITIES[a.type].name} ↔ ${ENTITIES[b.type].name}` };
+  }
+
+  setCondition(e: Entity, cond: CircuitCond | null) {
+    if (!COND_TYPES.has(e.type)) return;
+    e.cond = cond ? { signal: cond.signal && ITEMS[cond.signal] ? cond.signal : null, op: cond.op, value: Math.round(cond.value) } : null;
+  }
+
+  /** Set one constant combinator signal, or remove it with `count` null. */
+  setConstant(c: ConstantCombinator, item: string, count: number | null) {
+    if (!ITEMS[item]) return;
+    const i = c.signals.findIndex((s) => s.item === item);
+    if (count === null) {
+      if (i >= 0) c.signals.splice(i, 1);
+      return;
+    }
+    const n = Math.max(-1e9, Math.min(1e9, Math.round(count)));
+    if (i >= 0) c.signals[i].count = n;
+    else if (c.signals.length < CIRCUIT.combinatorSignals) c.signals.push({ item, count: n });
   }
 
   /** Why `e` can't be swapped for `type` in place right now, or null if it can. */
@@ -1051,6 +1110,8 @@ export class Game implements Sim {
     if ((e instanceof Splitter || e instanceof Inserter) && gh.filter) this.setFilter(e, gh.filter);
     if (e instanceof Chest && gh.limit !== undefined && gh.limit !== null) this.setChestLimit(e, gh.limit);
     if (e instanceof LogisticChest && gh.requests) e.requests = gh.requests.map((r) => ({ ...r }));
+    if (gh.cond) this.setCondition(e, gh.cond);
+    if (e instanceof ConstantCombinator && gh.signals) for (const s of gh.signals) this.setConstant(e, s.item, s.count);
     // Modules the backpack can't supply yet are skipped; the building works without them.
     for (const m of gh.modules ?? []) if (this.player.count(m) > 0) this.insertModule(e, m);
     return e;
@@ -1292,6 +1353,7 @@ export class Game implements Sim {
   update() {
     this.tick++;
     if (this.power.dirty) this.power.rebuild(this.entities.values());
+    this.circuit.update();
     for (const e of this.entities.values()) e.update(this);
     this.power.tick(this.daylight());
     this.trains.update();

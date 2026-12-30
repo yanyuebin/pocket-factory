@@ -1,4 +1,4 @@
-import { OIL_CODE, RESOURCE_ITEMS } from './data';
+import { OIL_CODE, RESOURCE_ITEMS, URANIUM_CODE } from './data';
 import { fbm, hash2, valueNoise } from './noise';
 
 export const CHUNK = 32;
@@ -60,6 +60,8 @@ const STARTER_OIL: [number, number][] = [
   [3, -20],
 ];
 const OIL_AMOUNT = 50000;
+/** Guaranteed uranium patch, outside the area charted at the start (find it with radar). */
+const URANIUM_PATCH = { x: 150, y: 20, r: 6 };
 /** Guaranteed fresh-water lake near spawn (for offshore pumps). */
 const STARTER_LAKE = { x: -15, y: 3, r: 3.5 };
 /** No trees or rocks this close to spawn (covers the starter patches and oil field). */
@@ -86,6 +88,7 @@ export class World {
     const lr = STARTER_LAKE.r * (0.75 + 0.5 * valueNoise(x / 3, y / 3, this.seed + 4041));
     if (lx * lx + ly * ly < lr * lr) return Terrain.Water;
     const dist = Math.sqrt(x * x + y * y);
+    if (resource === URANIUM_CODE && Math.hypot(x - URANIUM_PATCH.x, y - URANIUM_PATCH.y) < URANIUM_PATCH.r * 1.4) return Terrain.Land;
     if (dist >= STARTER_RADIUS && fbm(x / 34 + 9000, y / 34, this.seed + 4242, 3) > 0.7) return Terrain.Water;
     if (resource || dist < CLEAR_RADIUS) return Terrain.Land;
     // Cliffs follow broken contour lines of a smooth height field.
@@ -109,8 +112,18 @@ export class World {
       if (d < r) return [p.code, Math.round(600 + 1400 * (1 - d / r))];
     }
     for (const [ox, oy] of STARTER_OIL) if (x === ox && y === oy) return [OIL_CODE, OIL_AMOUNT];
+    const ud = Math.hypot(x - URANIUM_PATCH.x, y - URANIUM_PATCH.y);
+    if (ud < URANIUM_PATCH.r * 1.4) {
+      const r = URANIUM_PATCH.r * (0.7 + 0.6 * valueNoise(x / 3.5, y / 3.5, this.seed + 606));
+      if (ud < r) return [URANIUM_CODE, Math.round(2000 + 4000 * (1 - ud / r))];
+    }
     const dist = Math.sqrt(x * x + y * y);
     if (dist < STARTER_RADIUS) return [0, 0];
+    // Rare uranium patches far from spawn.
+    if (dist > 120) {
+      const u = fbm(x / 20 + 8000, y / 20, this.seed + 8080, 2) - 0.8;
+      if (u > 0) return [URANIUM_CODE, Math.round((1000 + u * 20000) * (1 + dist / 250))];
+    }
     // Sparse oil wells inside large low-frequency "oil field" regions.
     if (fbm(x / 40 + 5000, y / 40, this.seed + 777, 2) > 0.7 && hash2(x, y, this.seed + 99) < 0.05) {
       return [OIL_CODE, Math.round(OIL_AMOUNT * (0.6 + hash2(x, y, this.seed + 5)))];

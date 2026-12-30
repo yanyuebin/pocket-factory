@@ -12,6 +12,8 @@ import {
   MODULE_ITEMS,
   MODULES,
   BEACON,
+  CIRCUIT,
+  NUCLEAR,
   POLE_SPECS,
   RADAR,
   ROBOPORT,
@@ -45,15 +47,24 @@ import {
   Accumulator,
   Beacon,
   Boiler,
+  ConstantCombinator,
+  HeatEntity,
+  HeatExchanger,
+  HeatPipe,
+  NuclearReactor,
   OffshorePump,
   Radar,
   Rail,
   Roboport,
   LogisticChest,
+  SmallLamp,
   SteamEngine,
+  SteamTurbine,
   TrainStop,
   STATUS_TEXT,
 } from '../core/entities';
+import { CIRCUIT_OPS, COND_TYPES, WIRE_TYPES } from '../core/circuit';
+import type { CircuitOp } from '../core/circuit';
 import { Game } from '../core/game';
 import type { AlertKind, UpgradeMode } from '../core/game';
 import { TRAIN_STATE_TEXT } from '../core/trains';
@@ -66,6 +77,7 @@ export type Tool =
   | { kind: 'hand' }
   | { kind: 'build'; type: EntityType }
   | { kind: 'vehicle'; car: CarKind }
+  | { kind: 'wire'; from: Entity | null }
   | { kind: 'delete' }
   | { kind: 'decon' }
   | { kind: 'upgrade' }
@@ -171,6 +183,13 @@ const TOOL_LABEL: Record<EntityType, string> = {
   'requester-chest': '请求箱',
   rail: '铁轨',
   'train-stop': '火车站',
+  'constant-combinator': '常量运算',
+  'small-lamp': '小灯',
+  centrifuge: '离心机',
+  'nuclear-reactor': '反应堆',
+  'heat-pipe': '热管',
+  'heat-exchanger': '换热器',
+  'steam-turbine': '蒸汽轮机',
 };
 
 const ROLE_TEXT: Record<string, string> = {
@@ -207,7 +226,7 @@ export class Hud {
   dir: Dir = 1;
   panel: Panel = 'none';
   selected: Entity | null = null;
-  overlay: Overlay = { ghost: null, selected: null, deleteMode: false, showPower: false, bpPreview: null, selectRect: null, train: null };
+  overlay: Overlay = { ghost: null, selected: null, deleteMode: false, showPower: false, bpPreview: null, selectRect: null, train: null, wireFrom: null };
 
   private top: HTMLElement;
   private status: HTMLElement;
@@ -226,6 +245,8 @@ export class Hud {
   private upgradeMode: UpgradeMode = localStorage.getItem('pf-upgrade-mode') === 'max' ? 'max' : 'next';
   /** Requester chest: item picker for a new request is open. */
   private pickingRequest = false;
+  /** Item picker open for a circuit condition signal or a new constant combinator signal. */
+  private picking: 'cond' | 'const' | null = null;
   private selectedTrain: Train | null = null;
 
   constructor(
@@ -284,6 +305,7 @@ export class Hud {
   setTool(tool: Tool) {
     this.tool = tool;
     this.overlay.deleteMode = tool.kind === 'delete';
+    this.overlay.wireFrom = tool.kind === 'wire' ? tool.from : null;
     this.overlay.selectRect = null;
     if (tool.kind !== 'paste') this.overlay.bpPreview = null;
     if (tool.kind !== 'hand' && this.panel !== 'none') this.closePanel();
@@ -587,6 +609,25 @@ export class Hud {
       else if (g.player.count(t.car) === 0) this.setTool({ kind: 'hand' });
       return;
     }
+    if (t.kind === 'wire') {
+      if (!e) {
+        this.setTool({ kind: 'wire', from: null });
+        return;
+      }
+      if (!WIRE_TYPES.has(e.type)) {
+        this.toast('只能连接箱子、传送带、机械臂、常量运算器和小灯');
+        return;
+      }
+      if (!t.from || !g.entities.has(t.from.id) || t.from === e) {
+        this.setTool({ kind: 'wire', from: t.from === e ? null : e });
+        return;
+      }
+      const res = g.toggleWire(t.from, e);
+      this.toast(res.msg);
+      // Keep wiring from the building just reached, like dragging a wire along.
+      this.setTool({ kind: 'wire', from: res.ok ? e : t.from });
+      return;
+    }
     const train = g.trains.trainAt(tx, ty);
     if (train && (t.kind === 'hand' || t.kind === 'build')) {
       this.selectTrain(train);
@@ -656,6 +697,7 @@ export class Hud {
     this.overlay.train = null;
     this.panel = 'entity';
     this.pickingRequest = false;
+    this.picking = null;
     if (this.tool.kind !== 'hand') this.tool = { kind: 'hand' };
     this.refresh(true);
   }
@@ -1044,6 +1086,73 @@ export class Hud {
         if (e instanceof LogisticChest && data.item) g.setRequest(e, data.item, ITEMS[data.item].stack);
         this.pickingRequest = false;
         break;
+      case 'tool-wire':
+        if (this.tool.kind === 'wire') this.setTool({ kind: 'hand' });
+        else if (g.player.count('red-wire') < 1) {
+          const n = Math.min(10, g.craftableCount('red-wire', 10));
+          if (n > 0 && g.craft('red-wire', n)) this.toast(`背包里没有电路导线，已加入制造队列（${n} 根）`);
+          else this.toast('没有电路导线，材料也不够');
+        } else {
+          this.setTool({ kind: 'wire', from: null });
+          this.toast('依次点两个建筑连上导线（箱子/传送带/机械臂/常量运算器/小灯）');
+        }
+        break;
+      case 'wire-cut':
+        if (e) {
+          let n = 0;
+          for (const id of g.circuit.partners(e.id)) {
+            const p = g.entities.get(id);
+            if (p && g.toggleWire(e, p).ok) n++;
+          }
+          this.toast(n ? `已断开 ${n} 根导线，导线已收回背包` : '背包已满');
+        }
+        break;
+      case 'cond-signal':
+        this.picking = this.picking === 'cond' ? null : 'cond';
+        break;
+      case 'cond-pick':
+        if (e && data.item) g.setCondition(e, { ...(e.cond ?? { op: '<', value: 0 }), signal: data.item });
+        this.picking = null;
+        break;
+      case 'cond-op':
+        if (e) {
+          const c = e.cond ?? { signal: null, op: '<' as CircuitOp, value: 0 };
+          g.setCondition(e, { ...c, op: CIRCUIT_OPS[(CIRCUIT_OPS.indexOf(c.op) + 1) % CIRCUIT_OPS.length] });
+        }
+        break;
+      case 'cond-val':
+        if (e) {
+          const c = e.cond ?? { signal: null, op: '<' as CircuitOp, value: 0 };
+          g.setCondition(e, { ...c, value: c.value + Number(data.n) });
+        }
+        break;
+      case 'cond-input':
+        if (e) {
+          const c = e.cond ?? { signal: null, op: '<' as CircuitOp, value: 0 };
+          const v = Number(prompt('条件数值：', String(c.value)));
+          if (Number.isFinite(v)) g.setCondition(e, { ...c, value: v });
+        }
+        break;
+      case 'cond-clear':
+        if (e) g.setCondition(e, null);
+        break;
+      case 'const-add':
+        this.picking = this.picking === 'const' ? null : 'const';
+        break;
+      case 'const-pick':
+        if (e instanceof ConstantCombinator && data.item) g.setConstant(e, data.item, 1);
+        this.picking = null;
+        break;
+      case 'const-set':
+        if (e instanceof ConstantCombinator && data.item) {
+          const cur = e.signals.find((s) => s.item === data.item)?.count ?? 0;
+          if (data.n === 'del') g.setConstant(e, data.item, null);
+          else if (data.n === 'input') {
+            const v = Number(prompt('信号数值：', String(cur)));
+            if (Number.isFinite(v)) g.setConstant(e, data.item, v);
+          } else g.setConstant(e, data.item, cur + Number(data.n));
+        }
+        break;
       case 'req-set':
         if (e instanceof LogisticChest && data.item) {
           const cur = e.requests.find((r) => r.item === data.item)?.count ?? 0;
@@ -1115,6 +1224,11 @@ export class Hud {
       values.steam = e.steam / STEAM.capacity;
     }
     if (e instanceof SteamEngine) values.steam = e.steam / STEAM.capacity;
+    if (e instanceof HeatEntity) values.temp = (e.temp - NUCLEAR.ambient) / (NUCLEAR.maxTemp - NUCLEAR.ambient);
+    if (e instanceof HeatExchanger) {
+      values.water = e.water / STEAM.capacity;
+      values.steam = e.steam / STEAM.capacity;
+    }
     if (e?.net) values.power = e.net.satisfaction;
     if (g.research) values.research = (g.researchUnits[g.research] ?? 0) / g.techCount(g.research);
     const gi = g.goalIndex();
@@ -1167,6 +1281,9 @@ export class Hud {
     } else if (t.kind === 'upgrade') {
       html += `<div class="chip">⬆ 框选升级 · 目标 <button data-act="upgrade-mode">${this.upgradeMode === 'next' ? '下一级' : '最高级'}</button>
         <button data-act="bp-cancel">✕</button></div>`;
+    } else if (t.kind === 'wire') {
+      html += `<div class="chip">🔌 ${t.from ? `从 ${esc(ENTITIES[t.from.type].name)} 连到…（点另一个建筑；点已连接的可断开）` : '点一个建筑开始连线'}
+        <button data-act="tool-hand">✕</button></div>`;
     }
     if (g.ghosts.length) {
       html += `<div class="chip">🛸 待建 ${g.ghosts.length} <button data-act="open-bp">查看</button></div>`;
@@ -1206,6 +1323,10 @@ export class Hud {
         t.kind === 'vehicle' && t.car === car,
         `data-car="${car}"`,
       );
+    }
+    if (g.player.count('red-wire') || g.isUnlocked('red-wire')) {
+      const n = g.player.count('red-wire');
+      html += btn('tool-wire', `${icon('red-wire')}<small>导线</small><b class="badge ${n ? '' : 'zero'}">${fmt(n)}</b>`, t.kind === 'wire');
     }
     html += btn('rotate', `<span class="emoji">⟳</span><small>${DIR_NAMES[this.dir]}</small>`, false);
     html += btn('undo', '<span class="emoji">↶</span><small>撤销</small>', false, g.canUndo() ? '' : 'disabled');
@@ -1608,7 +1729,33 @@ export class Hud {
         <div class="dim">烧燃料把水变成蒸汽（最大 ${watts(STEAM.boilerPower)}），可供 2 台蒸汽机。紧挨抽水机或其它锅炉取水，蒸汽送给紧挨着的蒸汽机。</div>`;
     } else if (e instanceof SteamEngine) {
       body += `<div class="label">♨️ 蒸汽 ${Math.round(e.steam)}/${STEAM.capacity}</div><div class="bar" data-bar="steam"><i></i></div>
-        <div class="dim">当前输出 ${watts(e.output)} / 最大 ${watts(STEAM.enginePower)}。从紧挨着的锅炉或其它蒸汽机取蒸汽，用电线杆接入电网。</div>`;
+        <div class="dim">当前输出 ${watts(e.output)} / 最大 ${watts(e.maxPower)}。从紧挨着的锅炉、换热器或其它${e instanceof SteamTurbine ? '轮机/蒸汽机' : '蒸汽机'}取蒸汽，用电线杆接入电网。</div>`;
+    } else if (e instanceof NuclearReactor) {
+      body += `<div class="slots">${slot('铀燃料棒', 'uranium-fuel-cell', e.fuel)}${slot('乏燃料棒', e.spent ? 'depleted-uranium-fuel-cell' : null, e.spent, e.spent ? 'take' : '', 'data-item="depleted-uranium-fuel-cell"')}</div>
+        <div class="label">🌡 温度 ${Math.round(e.temp)}°C / ${NUCLEAR.maxTemp}°C</div><div class="bar fuel" data-bar="temp"><i></i></div>
+        <div class="label">当前燃料棒剩余 ${Math.round((e.energy / NUCLEAR.fuelCellEnergy) * 100)}%</div>
+        <div class="dim">产热 ${watts(e.heatOut)}${e.neighbourBonus ? ` · 相邻反应堆加成 +${Math.round(e.neighbourBonus * 100)}%` : ''}。一根燃料棒以 ${watts(NUCLEAR.reactorPower)} 烧 ${Math.round(NUCLEAR.fuelCellEnergy / NUCLEAR.reactorPower)} 秒；温度到 ${NUCLEAR.maxTemp}°C 会暂停，不浪费燃料。热量传给紧挨着的热管、换热器和反应堆；换热器要 ${NUCLEAR.workTemp}°C 以上才工作。乏燃料棒可用机械臂取出，送去离心机后处理。</div>`;
+    } else if (e instanceof HeatExchanger) {
+      body += `<div class="label">🌡 温度 ${Math.round(e.temp)}°C（${NUCLEAR.workTemp}°C 以上工作）</div><div class="bar fuel" data-bar="temp"><i></i></div>
+        <div class="label">💧 水 ${Math.round(e.water)}/${STEAM.capacity}</div><div class="bar" data-bar="water"><i></i></div>
+        <div class="label">♨️ 蒸汽 ${Math.round(e.steam)}/${STEAM.capacity}</div><div class="bar" data-bar="steam"><i></i></div>
+        <div class="dim">用热量把水变成蒸汽，当前 ${watts(e.output)} / 最大 ${watts(NUCLEAR.exchangerPower)}（约够 ${(NUCLEAR.exchangerPower / NUCLEAR.turbinePower).toFixed(1)} 台蒸汽轮机）。紧挨反应堆或热管取热，紧挨抽水机/其它换热器取水。</div>`;
+    } else if (e instanceof HeatPipe) {
+      body += `<div class="label">🌡 温度 ${Math.round(e.temp)}°C</div><div class="bar fuel" data-bar="temp"><i></i></div>
+        <div class="dim">在紧挨着的反应堆、热管和换热器之间传热，距离越远温度越低。</div>`;
+    } else if (e instanceof ConstantCombinator) {
+      body += `<div class="section">输出信号（${e.signals.length}/${CIRCUIT.combinatorSignals}）</div>`;
+      for (const s of e.signals) {
+        body += `<div class="row stepper">${icon(s.item)}<span>${esc(ITEMS[s.item].name)} = ${s.count}</span>
+          ${[-100, -10, -1, 1, 10, 100].map((n) => `<button data-act="const-set" data-item="${s.item}" data-n="${n}">${n > 0 ? '＋' : '−'}${Math.abs(n)}</button>`).join('')}
+          <button data-act="const-set" data-item="${s.item}" data-n="input">输入</button><button data-act="const-set" data-item="${s.item}" data-n="del">✕</button></div>`;
+      }
+      if (e.signals.length < CIRCUIT.combinatorSignals) {
+        body += this.picking === 'const' ? this.signalPicker('const-pick', e.signals.map((s) => s.item)) : '<div class="row"><button class="wide" data-act="const-add">＋ 添加信号</button></div>';
+      }
+      body += '<div class="dim">把固定的数值放到电路网络上，会和网络里箱子、传送带上的物品数量相加。</div>';
+    } else if (e instanceof SmallLamp) {
+      body += `<div class="dim">${e.lit ? '💡 亮着' : '熄灭'}。通电就亮；接入电路网络并设置启用条件后，只在条件满足时亮——可以当作库存指示灯。</div>`;
     } else if (e instanceof OffshorePump) {
       body += `<div class="dim">${e.status === 'no-water' ? '⚠️ 没有朝向水面，请旋转' : `抽水 ${STEAM.pumpRate}/秒，不用电`}。紧挨着的锅炉会自动取水（1 台抽水机够 20 台锅炉）。</div>`;
     } else if (e instanceof Radar) {
@@ -1717,6 +1864,7 @@ export class Hud {
         <div class="bar" data-bar="acc"><i></i></div>
         <div class="dim">有多余电力时充电（最大 ${watts(ACCUMULATOR.rate)}），电力不足时放电。</div>`;
     }
+    body += this.renderCircuit(g, e);
     body += this.renderModules(g, e);
     body += this.renderPower(e);
 
@@ -1730,6 +1878,48 @@ export class Hud {
       body += '</div>';
     }
     return `${this.head(def.name, st)}${body}${actions}`;
+  }
+
+  /** Circuit network: the network's signals, the enable condition, and cutting the wires. */
+  private renderCircuit(g: Game, e: Entity): string {
+    if (!WIRE_TYPES.has(e.type)) return '';
+    const net = g.circuit.netOf(e);
+    const cond = COND_TYPES.has(e.type);
+    if (!net) {
+      return g.player.count('red-wire') || g.isUnlocked('red-wire')
+        ? `<div class="dim">🔌 未接入电路网络。用工具栏的 🔌 导线依次点这个建筑和另一个建筑即可连接${cond ? '，然后可以设置启用条件' : '，它装的物品数量会成为网络信号'}。</div>`
+        : '';
+    }
+    let html = `<div class="section">🔌 电路网络 #${net.id}（${net.members.length} 个建筑）</div>`;
+    const sig = [...net.signals].filter(([, n]) => n !== 0).sort((a, b) => b[1] - a[1]);
+    html += sig.length
+      ? `<div class="slots">${sig
+          .slice(0, 16)
+          .map(([id, n]) => `<span class="slot">${icon(id)}<b>${fmt(n)}</b><small>${esc(ITEMS[id].name)}</small></span>`)
+          .join('')}</div>`
+      : '<div class="dim">网络上暂时没有信号</div>';
+    if (cond) {
+      const c = e.cond;
+      const state = c?.signal ? (e.circuitOff ? '<b class="bad">不满足 → 关闭</b>' : '<b class="good">满足 → 运行</b>') : '<span class="dim">未设置（一直运行）</span>';
+      html += `<div class="section">启用条件 ${state}</div>
+        <div class="row stepper"><button data-act="cond-signal">${c?.signal ? `${icon(c.signal)} ${esc(ITEMS[c.signal].name)}` : '选择信号'}</button>
+          <button data-act="cond-op">${c?.op ?? '<'}</button><span>${c?.value ?? 0}</span>
+          <button data-act="cond-input">输入</button>${c ? '<button data-act="cond-clear">清除</button>' : ''}</div>
+        <div class="row stepper">${[-100, -10, -1, 1, 10, 100].map((n) => `<button data-act="cond-val" data-n="${n}">${n > 0 ? '＋' : '−'}${Math.abs(n)}</button>`).join('')}</div>`;
+      if (this.picking === 'cond') html += this.signalPicker('cond-pick');
+    }
+    html += `<div class="row"><button class="wide" data-act="wire-cut">✂ 断开这里的 ${g.circuit.partners(e.id).length} 根导线</button></div>`;
+    return html;
+  }
+
+  /** Item picker for circuit signals. */
+  private signalPicker(act: string, skip: string[] = []): string {
+    let html = '<div class="dim">选择信号（物品）：</div><div class="slots">';
+    for (const id of FILTER_ITEMS) {
+      if (skip.includes(id)) continue;
+      html += `<button class="slot" data-act="${act}" data-item="${id}">${icon(id)}<small>${esc(ITEMS[id].name)}</small></button>`;
+    }
+    return html + '</div>';
   }
 
   /** Item picker shared by splitters and filter inserters. */

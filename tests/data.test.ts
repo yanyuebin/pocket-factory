@@ -6,7 +6,7 @@ import { OBSTACLE_LOOT } from '../src/core/world';
 /** Raw materials that come from the map rather than a recipe. */
 const NATURAL = new Set<string>([...RESOURCE_ITEMS.filter((r): r is string => !!r), ...Object.values(OBSTACLE_LOOT).flatMap((l) => Object.keys(l))]);
 /** Machine needed to run each recipe category (hand-crafting covers 'craft'). */
-const CATEGORY_MACHINE: Record<string, string> = { smelt: 'furnace', refine: 'refinery', chem: 'chemical-plant' };
+const CATEGORY_MACHINE: Record<string, string> = { smelt: 'furnace', refine: 'refinery', chem: 'chemical-plant', centrifuge: 'centrifuge' };
 
 /** Items obtainable with the given recipes unlocked (fixpoint over recipes whose inputs are obtainable). */
 function obtainable(unlocked: Set<string>): Set<string> {
@@ -28,6 +28,11 @@ function obtainable(unlocked: Set<string>): Set<string> {
     // Space science comes back from rockets launched with a satellite.
     if (!have.has('white-science') && have.has('rocket-silo') && have.has('satellite') && ['lds', 'rocket-fuel', 'rcu'].every((i) => have.has(i))) {
       have.add('white-science');
+      changed = true;
+    }
+    // Reactors turn fuel cells into depleted cells.
+    if (!have.has('depleted-uranium-fuel-cell') && have.has('nuclear-reactor') && have.has('uranium-fuel-cell')) {
+      have.add('depleted-uranium-fuel-cell');
       changed = true;
     }
   }

@@ -5,6 +5,7 @@ import {
   BEACON,
   BELT_TIERS,
   canMineCode,
+  CIRCUIT,
   DX,
   DY,
   ENTITIES,
@@ -14,6 +15,7 @@ import {
   LOGISTIC_ROLE,
   MODULE_SLOTS,
   MODULES,
+  NUCLEAR,
   productivityAllowed,
   RADAR,
   RECIPES,
@@ -28,6 +30,7 @@ import {
   UNDERGROUND_TIER,
 } from './data';
 import type { Dir, EntityType, InserterSpec, LogisticRole, ModuleEffect, Recipe, Tech } from './data';
+import type { CircuitCond } from './circuit';
 import { Inventory } from './inventory';
 import type { PowerNet } from './power';
 import type { World } from './world';
@@ -83,7 +86,9 @@ export type Status =
   | 'no-research'
   | 'no-input'
   | 'rocket-ready'
-  | 'no-water';
+  | 'no-water'
+  | 'disabled'
+  | 'cold';
 
 export const STATUS_TEXT: Record<Status, string> = {
   working: '工作中',
@@ -98,6 +103,8 @@ export const STATUS_TEXT: Record<Status, string> = {
   'no-input': '缺少原料',
   'rocket-ready': '火箭已就绪',
   'no-water': '没有水',
+  disabled: '被电路关闭',
+  cold: '温度不足 500°C',
 };
 
 export interface Slot {
@@ -121,6 +128,10 @@ export abstract class Entity {
   modules: string[] = [];
   /** Accumulated productivity bonus; a whole unit becomes one extra craft. */
   bonus = 0;
+  /** Enable condition used when the entity is wired into a circuit network. */
+  cond: CircuitCond | null = null;
+  /** Set by the circuit system each tick: wired, has a condition, and the condition is false. */
+  circuitOff = false;
   private fx: [ModuleEffect | null, ModuleEffect | null] = [null, null];
   private fxStamp = -1;
 
@@ -202,10 +213,13 @@ export abstract class Entity {
   contents(): Record<string, number> {
     return {};
   }
+  /** Report the signals this entity puts on its circuit network (items it holds). */
+  circuitSignals(_add: (item: string, n: number) => void): void {}
   serialize(): Record<string, unknown> {
     const d: Record<string, unknown> = { id: this.id, type: this.type, x: this.x, y: this.y, dir: this.dir };
     if (this.modules.length) d.modules = this.modules;
     if (this.bonus) d.bonus = this.bonus;
+    if (this.cond) d.cond = this.cond;
     return d;
   }
   load(_data: Record<string, any>): void {}
@@ -473,6 +487,10 @@ export class Belt extends LaneTrack {
 
   override update(sim: Sim) {
     this.curve = this.curveFrom(sim);
+    if (this.circuitOff) {
+      this.status = 'disabled';
+      return;
+    }
     if (this.items.length === 0) {
       this.status = 'idle';
       return;
@@ -480,6 +498,10 @@ export class Belt extends LaneTrack {
     const next = sim.entityAt(this.x + DX[this.dir], this.y + DY[this.dir]);
     this.handOff(sim, this.advance(1, sim.tick), next, 1);
     this.status = 'working';
+  }
+
+  override circuitSignals(add: (item: string, n: number) => void) {
+    for (const it of this.items) add(it.item, 1);
   }
 }
 
@@ -708,6 +730,10 @@ export class Inserter extends Entity {
         this.status = 'no-recipe';
         return;
       }
+      if (this.circuitOff) {
+        this.status = 'disabled';
+        return;
+      }
       const [px, py] = this.pickupTile();
       const src = sim.entityAt(px, py);
       const dst = sim.entityAt(fx, fy);
@@ -813,6 +839,9 @@ export class Chest extends Entity {
   }
   override update() {
     this.status = this.inv.isEmpty() ? 'idle' : 'working';
+  }
+  override circuitSignals(add: (item: string, n: number) => void) {
+    for (const [id, n] of this.inv.items) add(id, n);
   }
   override contents() {
     return this.inv.toJSON();
@@ -1344,6 +1373,10 @@ export class ChemicalPlant extends Assembler {
   override readonly type: EntityType = 'chemical-plant';
 }
 
+export class Centrifuge extends Assembler {
+  override readonly type: EntityType = 'centrifuge';
+}
+
 // ---------------------------------------------------------------- Rocket silo
 
 /** Builds rocket parts from LDS + rocket fuel + RCU; launches once all parts are done. */
@@ -1735,7 +1768,7 @@ export class Boiler extends FluidMachine {
 
   override update(sim: Sim) {
     for (const n of this.neighbors(sim)) {
-      if (n instanceof OffshorePump || n instanceof Boiler) {
+      if (n instanceof OffshorePump || n instanceof Boiler || n instanceof HeatExchanger) {
         const m = flow(this.water, n.water, STEAM.capacity - this.water);
         n.water -= m;
         this.water += m;
@@ -1777,16 +1810,20 @@ export class Boiler extends FluidMachine {
   }
 }
 
-/** Turns steam from touching boilers/engines into electricity. */
+/** Turns steam from touching boilers/exchangers/engines into electricity. */
 export class SteamEngine extends FluidMachine {
-  readonly type = 'steam-engine';
+  readonly type: EntityType = 'steam-engine';
   steam = 0;
   /** Power delivered last tick (W). */
   output = 0;
 
+  get maxPower(): number {
+    return STEAM.enginePower;
+  }
+
   /** Maximum power this engine can deliver right now (W). */
   available(): number {
-    return Math.min(STEAM.enginePower, this.steam * STEAM.steamEnergy * TPS);
+    return Math.min(this.maxPower, this.steam * STEAM.steamEnergy * TPS);
   }
 
   supply(watts: number) {
@@ -1796,7 +1833,7 @@ export class SteamEngine extends FluidMachine {
 
   override update(sim: Sim) {
     for (const n of this.neighbors(sim)) {
-      if (n instanceof Boiler || n instanceof SteamEngine) {
+      if (n instanceof Boiler || n instanceof SteamEngine || n instanceof HeatExchanger) {
         const m = flow(this.steam, n.steam, STEAM.capacity - this.steam);
         n.steam -= m;
         this.steam += m;
@@ -1817,6 +1854,222 @@ export class SteamEngine extends FluidMachine {
 
 /** Anything that feeds the electric network on demand. */
 export type PowerSource = Generator | SteamEngine;
+
+/** A bigger, faster steam engine for nuclear plants (same steam, 5.8 MW). */
+export class SteamTurbine extends SteamEngine {
+  override readonly type: EntityType = 'steam-turbine';
+  override get maxPower(): number {
+    return NUCLEAR.turbinePower;
+  }
+}
+
+// ---------------------------------------------------------------- Nuclear
+
+/** Buildings that store heat and pass it to touching heat buildings. */
+export abstract class HeatEntity extends FluidMachine {
+  temp: number = NUCLEAR.ambient;
+  abstract get heatCap(): number;
+
+  /** Push heat to every cooler touching heat building (each pair settles once per tick, from the hot side). */
+  protected conduct(sim: Sim) {
+    for (const n of this.neighbors(sim)) {
+      if (!(n instanceof HeatEntity) || n.temp >= this.temp) continue;
+      const a = this.heatCap;
+      const b = n.heatCap;
+      const q = NUCLEAR.conduction * (this.temp - n.temp) * ((a * b) / (a + b));
+      this.temp -= q / a;
+      n.temp += q / b;
+    }
+  }
+  override serialize() {
+    return { ...super.serialize(), temp: this.temp };
+  }
+  override load(d: Record<string, any>) {
+    this.temp = typeof d.temp === 'number' ? d.temp : NUCLEAR.ambient;
+  }
+}
+
+/**
+ * Burns uranium fuel cells into heat (40 MW, +100% per touching reactor that is also burning).
+ * Stops consuming fuel while at max temperature, so no fuel is wasted. Depleted cells come out for inserters.
+ */
+export class NuclearReactor extends HeatEntity {
+  readonly type = 'nuclear-reactor';
+  fuel = 0;
+  /** Energy left in the cell being burnt (J). */
+  energy = 0;
+  spent = 0;
+  /** Neighbour bonus and heat output from the last tick (for the UI). */
+  neighbourBonus = 0;
+  heatOut = 0;
+
+  get heatCap() {
+    return NUCLEAR.reactorHeatCap;
+  }
+
+  override update(sim: Sim) {
+    let bonus = 0;
+    for (const n of this.neighbors(sim)) if (n instanceof NuclearReactor && n.energy > 0) bonus += NUCLEAR.neighbourBonus;
+    this.neighbourBonus = bonus;
+    this.heatOut = 0;
+    if (this.energy <= 0 && this.temp < NUCLEAR.maxTemp) {
+      if (this.spent >= stackOf('depleted-uranium-fuel-cell')) {
+        this.status = 'blocked';
+        this.conduct(sim);
+        return;
+      }
+      if (this.fuel > 0) {
+        this.fuel--;
+        this.energy = NUCLEAR.fuelCellEnergy;
+        sim.recordConsumed('uranium-fuel-cell', 1);
+      }
+    }
+    if (this.energy > 0) {
+      const mult = 1 + bonus;
+      const heat = Math.min((NUCLEAR.reactorPower * mult) / TPS, (NUCLEAR.maxTemp - this.temp) * this.heatCap, this.energy * mult);
+      if (heat > 0) {
+        this.energy -= heat / mult;
+        this.temp += heat / this.heatCap;
+        this.heatOut = heat * TPS;
+        this.status = 'working';
+        if (this.energy <= 1e-6) {
+          this.energy = 0;
+          this.spent++;
+          sim.recordProduced('depleted-uranium-fuel-cell', 1);
+        }
+      } else this.status = 'idle';
+    } else this.status = 'no-fuel';
+    this.conduct(sim);
+  }
+
+  override canAccept(item: string) {
+    return item === 'uranium-fuel-cell' && this.fuel < stackOf(item);
+  }
+  override insert(item: string) {
+    if (!this.canAccept(item)) return false;
+    this.fuel++;
+    return true;
+  }
+  override takeOutput(filter: (item: string) => boolean) {
+    if (this.spent <= 0 || !filter('depleted-uranium-fuel-cell')) return null;
+    this.spent--;
+    return 'depleted-uranium-fuel-cell';
+  }
+  override contents() {
+    const bag: Record<string, number> = {};
+    addTo(bag, 'uranium-fuel-cell', this.fuel);
+    // A half-burnt cell comes back as a depleted one.
+    addTo(bag, 'depleted-uranium-fuel-cell', this.spent + (this.energy > 0 ? 1 : 0));
+    return bag;
+  }
+  override serialize() {
+    return { ...super.serialize(), fuel: this.fuel, energy: this.energy, spent: this.spent };
+  }
+  override load(d: Record<string, any>) {
+    super.load(d);
+    this.fuel = d.fuel ?? 0;
+    this.energy = d.energy ?? 0;
+    this.spent = d.spent ?? 0;
+  }
+}
+
+/** Carries heat between reactors and exchangers. */
+export class HeatPipe extends HeatEntity {
+  readonly type = 'heat-pipe';
+  get heatCap() {
+    return NUCLEAR.pipeHeatCap;
+  }
+  override update(sim: Sim) {
+    this.status = this.temp >= NUCLEAR.workTemp ? 'working' : 'idle';
+    this.conduct(sim);
+  }
+}
+
+/** Uses heat above 500°C to boil water into steam (up to 10 MW). Water and steam flow like a boiler's. */
+export class HeatExchanger extends HeatEntity {
+  readonly type = 'heat-exchanger';
+  water = 0;
+  steam = 0;
+  /** Heat turned into steam last tick (W). */
+  output = 0;
+
+  get heatCap() {
+    return NUCLEAR.exchangerHeatCap;
+  }
+
+  override update(sim: Sim) {
+    for (const n of this.neighbors(sim)) {
+      if (n instanceof OffshorePump || n instanceof Boiler || n instanceof HeatExchanger) {
+        const m = flow(this.water, n.water, STEAM.capacity - this.water);
+        n.water -= m;
+        this.water += m;
+      }
+    }
+    this.output = 0;
+    if (this.temp < NUCLEAR.workTemp) this.status = 'cold';
+    else {
+      const heat = Math.min(NUCLEAR.exchangerPower / TPS, (this.temp - NUCLEAR.workTemp) * this.heatCap);
+      const want = Math.min(heat / STEAM.steamEnergy, this.water, STEAM.capacity - this.steam);
+      if (want < 0.05) this.status = this.water <= 0 ? 'no-water' : 'idle';
+      else {
+        this.water -= want;
+        this.steam += want;
+        this.temp -= (want * STEAM.steamEnergy) / this.heatCap;
+        this.output = want * STEAM.steamEnergy * TPS;
+        this.status = 'working';
+      }
+    }
+    this.conduct(sim);
+  }
+  override serialize() {
+    return { ...super.serialize(), water: this.water, steam: this.steam };
+  }
+  override load(d: Record<string, any>) {
+    super.load(d);
+    this.water = d.water ?? 0;
+    this.steam = d.steam ?? 0;
+  }
+}
+
+// ---------------------------------------------------------------- Circuit network
+
+/** Puts up to 4 fixed signals on its circuit network. */
+export class ConstantCombinator extends Entity {
+  readonly type = 'constant-combinator';
+  signals: { item: string; count: number }[] = [];
+
+  override update() {
+    this.status = this.signals.length ? 'working' : 'idle';
+  }
+  override circuitSignals(add: (item: string, n: number) => void) {
+    for (const s of this.signals) add(s.item, s.count);
+  }
+  override serialize() {
+    return { ...super.serialize(), signals: this.signals };
+  }
+  override load(d: Record<string, any>) {
+    this.signals = Array.isArray(d.signals)
+      ? d.signals.filter((s: any) => s && ITEMS[s.item] && Number.isFinite(s.count)).slice(0, CIRCUIT.combinatorSignals)
+      : [];
+  }
+}
+
+/** Lights up when powered (and, when wired, while its condition holds). */
+export class SmallLamp extends Entity {
+  readonly type = 'small-lamp';
+  lit = false;
+
+  override update() {
+    this.lit = false;
+    if (this.circuitOff) {
+      this.status = 'disabled';
+      return;
+    }
+    if (this.drawPower(CIRCUIT.lampPower) <= 0) return;
+    this.lit = true;
+    this.status = 'working';
+  }
+}
 
 // ---------------------------------------------------------------- Radar
 
@@ -1943,6 +2196,13 @@ const CLASSES: Record<EntityType, new (id: number, x: number, y: number, dir: Di
   'requester-chest': RequesterChest,
   rail: Rail,
   'train-stop': TrainStop,
+  'constant-combinator': ConstantCombinator,
+  'small-lamp': SmallLamp,
+  centrifuge: Centrifuge,
+  'nuclear-reactor': NuclearReactor,
+  'heat-pipe': HeatPipe,
+  'heat-exchanger': HeatExchanger,
+  'steam-turbine': SteamTurbine,
 };
 
 export function createEntity(type: EntityType, id: number, x: number, y: number, dir: Dir): Entity {
@@ -1955,5 +2215,14 @@ export function restoreEntity(d: Record<string, any>): Entity {
   e.load(d);
   if (Array.isArray(d.modules)) e.setModules(d.modules);
   e.bonus = typeof d.bonus === 'number' ? d.bonus : 0;
+  e.cond = parseCond(d.cond);
   return e;
+}
+
+const OPS = new Set(['<', '>', '=', '≠', '≥', '≤']);
+
+/** Validate a stored circuit condition. */
+export function parseCond(c: any): CircuitCond | null {
+  if (!c || typeof c !== 'object' || !OPS.has(c.op) || !Number.isFinite(c.value)) return null;
+  return { signal: typeof c.signal === 'string' && ITEMS[c.signal] ? c.signal : null, op: c.op, value: c.value };
 }

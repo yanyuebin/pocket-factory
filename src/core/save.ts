@@ -58,6 +58,8 @@ export interface SaveData {
   /** Robots in flight (with their cargo). */
   robots?: RobotTask[];
   trains?: ReturnType<TrainSystem['serialize']>;
+  /** Circuit wires as entity id pairs. */
+  wires?: [number, number][];
   upgrades?: [number, EntityType][];
   blueprints?: Blueprint[];
   nextBlueprintId?: number;
@@ -90,6 +92,7 @@ export function serialize(g: Game, camera?: SaveData['camera']): SaveData {
     ghosts: g.ghosts,
     robots: g.logistics.serialize(),
     trains: g.trains.serialize(),
+    wires: g.circuit.serialize(),
     upgrades: [...g.upgrades],
     blueprints: g.blueprints,
     nextBlueprintId: g.nextBlueprintId,
@@ -130,6 +133,7 @@ export function deserialize(data: SaveData): Game {
   for (const gh of data.ghosts ?? []) if (ENTITIES[gh.type]) g.placeGhost(gh);
   g.logistics.load(data.robots);
   g.trains.load(data.trains);
+  g.circuit.load(data.wires);
   for (const [id, t] of data.upgrades ?? []) {
     const e = g.entities.get(id);
     if (e && canFastReplace(e.type, t)) g.upgrades.set(id, t);

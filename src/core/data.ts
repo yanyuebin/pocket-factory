@@ -49,7 +49,14 @@ export type EntityType =
   | 'storage-chest'
   | 'requester-chest'
   | 'rail'
-  | 'train-stop';
+  | 'train-stop'
+  | 'constant-combinator'
+  | 'small-lamp'
+  | 'centrifuge'
+  | 'nuclear-reactor'
+  | 'heat-pipe'
+  | 'heat-exchanger'
+  | 'steam-turbine';
 
 /** Belt-like tiers: speed in tiles/second and underground range. */
 export const BELT_TIERS: Record<string, { speed: number; range: number; color: string }> = {
@@ -199,18 +206,36 @@ const ITEM_LIST: ItemDef[] = [
   { id: 'train-stop', name: '火车站', short: '站', color: '#d05a3a', stack: 10, shape: 'building', place: 'train-stop' },
   { id: 'locomotive', name: '内燃机车', short: '机车', color: '#c0443a', stack: 5, shape: 'part' },
   { id: 'cargo-wagon', name: '货运车厢', short: '车厢', color: '#8a9098', stack: 5, shape: 'part' },
+  { id: 'red-wire', name: '电路导线', short: '线', color: '#d83a3a', stack: 200, shape: 'part' },
+  { id: 'constant-combinator', name: '常量运算器', short: '常', color: '#8a6a3a', stack: 50, shape: 'building', place: 'constant-combinator' },
+  { id: 'small-lamp', name: '小灯', short: '灯', color: '#e8e0a0', stack: 50, shape: 'building', place: 'small-lamp' },
+  { id: 'uranium-ore', name: '铀矿', short: '铀', color: '#62c83c', stack: 50, shape: 'ore' },
+  { id: 'uranium-238', name: '铀-238', short: '238', color: '#3f6a32', stack: 100, shape: 'part' },
+  { id: 'uranium-235', name: '铀-235', short: '235', color: '#4cff3a', stack: 100, shape: 'part' },
+  { id: 'uranium-fuel-cell', name: '铀燃料棒', short: '燃棒', color: '#9cf04a', stack: 50, shape: 'part' },
+  { id: 'depleted-uranium-fuel-cell', name: '乏燃料棒', short: '乏', color: '#5d6a50', stack: 50, shape: 'part' },
+  { id: 'centrifuge', name: '离心机', short: '离心', color: '#6a8a5a', stack: 50, shape: 'building', place: 'centrifuge' },
+  { id: 'nuclear-reactor', name: '核反应堆', short: '核', color: '#4a6a3a', stack: 10, shape: 'building', place: 'nuclear-reactor' },
+  { id: 'heat-pipe', name: '热管', short: '管', color: '#c87a3a', stack: 50, shape: 'building', place: 'heat-pipe' },
+  { id: 'heat-exchanger', name: '换热器', short: '换', color: '#9a6a4a', stack: 50, shape: 'building', place: 'heat-exchanger' },
+  { id: 'steam-turbine', name: '蒸汽轮机', short: '涡', color: '#7a8a8a', stack: 10, shape: 'building', place: 'steam-turbine' },
 ];
 
 export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((d) => [d.id, d]));
 
 /** Resource codes stored in world tiles. Index = code. */
-export const RESOURCE_ITEMS: readonly (string | null)[] = [null, 'iron-ore', 'copper-ore', 'coal', 'stone', 'crude-oil'];
-export const RESOURCE_COLORS: readonly string[] = ['', '#4f6d84', '#a65a2c', '#141416', '#8c7c60', '#3a2a48'];
+export const RESOURCE_ITEMS: readonly (string | null)[] = [null, 'iron-ore', 'copper-ore', 'coal', 'stone', 'crude-oil', 'uranium-ore'];
+export const RESOURCE_COLORS: readonly string[] = ['', '#4f6d84', '#a65a2c', '#141416', '#8c7c60', '#3a2a48', '#3f8a2c'];
 export const OIL_CODE = 5;
+export const URANIUM_CODE = 6;
+
+/** What a drill extracts: plain ores, plain ores + uranium (electric drills), or oil. */
+export type MineKind = 'ore' | 'any-ore' | 'oil';
 
 /** Can a drill of this kind extract the resource with this code? */
-export function canMineCode(mines: 'ore' | 'oil', code: number): boolean {
-  return mines === 'oil' ? code === OIL_CODE : code >= 1 && code < OIL_CODE;
+export function canMineCode(mines: MineKind, code: number): boolean {
+  if (mines === 'oil') return code === OIL_CODE;
+  return (code >= 1 && code < OIL_CODE) || (mines === 'any-ore' && code === URANIUM_CODE);
 }
 
 export type PowerKind = 'consumer' | 'producer' | 'pole' | 'storage';
@@ -225,7 +250,7 @@ export interface EntityDef {
   /** Side length of the square area a mining drill extracts from (centered on the drill). */
   miningArea?: number;
   /** What a drill extracts. */
-  mines?: 'ore' | 'oil';
+  mines?: MineKind;
 }
 
 export const ENTITIES: Record<EntityType, EntityDef> = {
@@ -244,7 +269,7 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
   chest: { type: 'chest', name: '铁箱', size: 1, rotatable: false },
   'steel-chest': { type: 'steel-chest', name: '钢箱', size: 1, rotatable: false },
   'burner-drill': { type: 'burner-drill', name: '燃料采矿机', size: 2, rotatable: true, miningArea: 2, mines: 'ore' },
-  'electric-drill': { type: 'electric-drill', name: '电力采矿机', size: 3, rotatable: true, power: 'consumer', miningArea: 5, mines: 'ore' },
+  'electric-drill': { type: 'electric-drill', name: '电力采矿机', size: 3, rotatable: true, power: 'consumer', miningArea: 5, mines: 'any-ore' },
   furnace: { type: 'furnace', name: '石炉', size: 2, rotatable: false },
   'steel-furnace': { type: 'steel-furnace', name: '钢炉', size: 2, rotatable: false },
   'electric-furnace': { type: 'electric-furnace', name: '电炉', size: 3, rotatable: false, power: 'consumer' },
@@ -275,6 +300,13 @@ export const ENTITIES: Record<EntityType, EntityDef> = {
   'requester-chest': { type: 'requester-chest', name: '请求箱', size: 1, rotatable: false },
   rail: { type: 'rail', name: '铁轨', size: 1, rotatable: false },
   'train-stop': { type: 'train-stop', name: '火车站', size: 1, rotatable: false },
+  'constant-combinator': { type: 'constant-combinator', name: '常量运算器', size: 1, rotatable: false },
+  'small-lamp': { type: 'small-lamp', name: '小灯', size: 1, rotatable: false, power: 'consumer' },
+  centrifuge: { type: 'centrifuge', name: '离心机', size: 3, rotatable: false, power: 'consumer' },
+  'nuclear-reactor': { type: 'nuclear-reactor', name: '核反应堆', size: 3, rotatable: false },
+  'heat-pipe': { type: 'heat-pipe', name: '热管', size: 1, rotatable: false },
+  'heat-exchanger': { type: 'heat-exchanger', name: '换热器', size: 2, rotatable: false },
+  'steam-turbine': { type: 'steam-turbine', name: '蒸汽轮机', size: 3, rotatable: false, power: 'producer' },
 };
 
 export const BUILD_ORDER: EntityType[] = [
@@ -310,6 +342,10 @@ export const BUILD_ORDER: EntityType[] = [
   'offshore-pump',
   'boiler',
   'steam-engine',
+  'nuclear-reactor',
+  'heat-pipe',
+  'heat-exchanger',
+  'steam-turbine',
   'solar-panel',
   'accumulator',
   'pole',
@@ -319,17 +355,20 @@ export const BUILD_ORDER: EntityType[] = [
   'lab',
   'radar',
   'roboport',
+  'constant-combinator',
+  'small-lamp',
   'beacon',
   'pumpjack',
   'refinery',
   'chemical-plant',
+  'centrifuge',
   'rocket-silo',
 ];
 
 export interface Recipe {
   id: string;
   name: string;
-  category: 'smelt' | 'craft' | 'refine' | 'chem';
+  category: 'smelt' | 'craft' | 'refine' | 'chem' | 'centrifuge';
   /** Seconds at crafting speed 1. */
   time: number;
   in: Record<string, number>;
@@ -398,6 +437,20 @@ export const RECIPES: Record<string, Recipe> = Object.fromEntries(
     R('train-stop', '火车站', 'craft', 0.5, { circuit: 5, 'iron-plate': 6, 'steel-plate': 3 }, { 'train-stop': 1 }),
     R('locomotive', '内燃机车', 'craft', 4, { engine: 20, circuit: 10, 'steel-plate': 30 }, { locomotive: 1 }),
     R('cargo-wagon', '货运车厢', 'craft', 1, { 'iron-gear': 10, 'iron-plate': 20, 'steel-plate': 20 }, { 'cargo-wagon': 1 }),
+    // ---- Circuit network
+    R('red-wire', '电路导线', 'craft', 0.5, { circuit: 1, 'copper-cable': 1 }, { 'red-wire': 1 }),
+    R('constant-combinator', '常量运算器', 'craft', 0.5, { 'copper-cable': 5, circuit: 2 }, { 'constant-combinator': 1 }),
+    R('small-lamp', '小灯', 'craft', 0.5, { circuit: 1, 'copper-cable': 3, 'iron-plate': 1 }, { 'small-lamp': 1 }),
+    // ---- Nuclear power
+    R('centrifuge', '离心机', 'craft', 4, { 'steel-plate': 50, 'advanced-circuit': 50, 'iron-gear': 50 }, { centrifuge: 1 }),
+    R('uranium-processing', '铀处理（得铀-238）', 'centrifuge', 12, { 'uranium-ore': 10 }, { 'uranium-238': 1 }),
+    R('uranium-enrichment', '铀浓缩（得铀-235）', 'centrifuge', 60, { 'uranium-ore': 50 }, { 'uranium-235': 1 }),
+    R('uranium-fuel-cell', '铀燃料棒', 'craft', 10, { 'iron-plate': 10, 'uranium-235': 1, 'uranium-238': 19 }, { 'uranium-fuel-cell': 10 }),
+    R('nuclear-fuel-reprocessing', '乏燃料后处理', 'centrifuge', 60, { 'depleted-uranium-fuel-cell': 5 }, { 'uranium-238': 3 }),
+    R('nuclear-reactor', '核反应堆', 'craft', 8, { 'steel-plate': 200, 'advanced-circuit': 200, 'copper-plate': 200, 'stone-brick': 200 }, { 'nuclear-reactor': 1 }),
+    R('heat-pipe', '热管', 'craft', 1, { 'steel-plate': 10, 'copper-plate': 20 }, { 'heat-pipe': 1 }),
+    R('heat-exchanger', '换热器', 'craft', 3, { 'steel-plate': 10, 'copper-plate': 100, 'iron-gear': 10 }, { 'heat-exchanger': 1 }),
+    R('steam-turbine', '蒸汽轮机', 'craft', 3, { 'iron-gear': 50, 'copper-plate': 50, 'steel-plate': 20 }, { 'steam-turbine': 1 }),
     R('pole', '电线杆', 'craft', 0.5, { 'copper-cable': 2, 'iron-plate': 1 }, { pole: 2 }),
     R('lab', '研究中心', 'craft', 2, { circuit: 10, 'iron-gear': 10, belt: 4 }, { lab: 1 }),
     // ---- Endgame (oil, chemical science, rocket)
@@ -515,6 +568,8 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
       { id: 'logistic-robotics', name: '物流机器人', desc: '解锁物流机器人和请求箱：物流机器人把供货箱/仓储箱里的物品送到请求箱（指令平台 50x50 范围内）', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 150, time: 20, prereq: ['robotics'], unlocks: ['roboport', 'logistic-robot', 'passive-provider-chest', 'storage-chest', 'requester-chest'] },
       { id: 'logistic-system', name: '物流系统', desc: '解锁主动供货箱：放进去的物品会被机器人主动搬到仓储箱', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'yellow-science': 1 }, count: 200, time: 30, prereq: ['logistic-robotics', 'utility-science'], unlocks: ['active-provider-chest'] },
       { id: 'railway', name: '铁路', desc: '解锁铁轨、火车站、内燃机车和货运车厢。火车按时刻表在车站之间自动运行，停站时机械臂可以装卸车厢、给机车加燃料', packs: { 'red-science': 1, 'green-science': 1 }, count: 75, time: 30, prereq: ['logistics-2', 'engine'], unlocks: ['rail', 'train-stop', 'locomotive', 'cargo-wagon'] },
+      { id: 'circuit-network', name: '电路网络', desc: '解锁电路导线、常量运算器和小灯。用 🔌 电线把箱子、传送带、机械臂、运算器、灯连起来：网络把箱子和传送带上的物品数量相加作为信号，机械臂/传送带/灯可以设置“信号 < 数值”之类的条件来开关', packs: { 'red-science': 1, 'green-science': 1 }, count: 100, time: 15, prereq: ['logistic-science'], unlocks: ['red-wire', 'constant-combinator', 'small-lamp'] },
+      { id: 'nuclear-power', name: '核能', desc: '解锁离心机、铀处理/铀浓缩、铀燃料棒、核反应堆、热管、换热器和蒸汽轮机。铀矿在离出生点较远的地方（东边约 150 格有一片），只能用电力采矿机开采。反应堆加热 → 热管传热 → 换热器把水变成蒸汽 → 蒸汽轮机发电；相邻且都在运行的反应堆每个邻居 +100% 产热', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1 }, count: 200, time: 30, prereq: ['chemical-science'], unlocks: ['centrifuge', 'uranium-processing', 'uranium-enrichment', 'uranium-fuel-cell', 'nuclear-fuel-reprocessing', 'nuclear-reactor', 'heat-pipe', 'heat-exchanger', 'steam-turbine'] },
       { id: 'mining-productivity-inf', name: '采矿产能（无限）', desc: '每级让所有采矿机和抽油机额外产出 +10%（不消耗矿藏）。可无限研究，每级成本递增', packs: { 'red-science': 1, 'green-science': 1, 'blue-science': 1, 'purple-science': 1, 'yellow-science': 1, 'white-science': 1 }, count: 100, time: 60, prereq: ['space-science', 'mining-productivity-2'], unlocks: [], infinite: true, miningProductivity: 0.1 },
     ] as Tech[]
   ).map((t) => [t.id, t]),
@@ -628,12 +683,13 @@ export const FURNACE_SPECS: Record<string, { speed: number; power: number; elect
   'electric-furnace': { speed: 2, power: 180e3, electric: true },
 };
 
-export const ASSEMBLER_SPECS: Record<string, { speed: number; power: number; category: 'craft' | 'refine' | 'chem' }> = {
+export const ASSEMBLER_SPECS: Record<string, { speed: number; power: number; category: 'craft' | 'refine' | 'chem' | 'centrifuge' }> = {
   assembler: { speed: 0.5, power: 75e3, category: 'craft' },
   'assembler-2': { speed: 0.75, power: 150e3, category: 'craft' },
   'assembler-3': { speed: 1.25, power: 375e3, category: 'craft' },
   refinery: { speed: 1, power: 300e3, category: 'refine' },
   'chemical-plant': { speed: 1, power: 200e3, category: 'chem' },
+  centrifuge: { speed: 1, power: 350e3, category: 'centrifuge' },
 };
 
 /** Module effects as fractions: speed/energy are relative changes, prod is extra output. */
@@ -667,6 +723,7 @@ export const MODULE_SLOTS: Partial<Record<EntityType, number>> = {
   lab: 2,
   pumpjack: 2,
   'rocket-silo': 4,
+  centrifuge: 2,
   beacon: 2,
 };
 
@@ -733,6 +790,31 @@ export const ROBOPORT = {
   maxRequests: 4,
   /** Ticks between dispatch passes. */
   schedule: 10,
+};
+
+/** Circuit network: max wire length between entity centres, signals per constant combinator, lamp power. */
+export const CIRCUIT = { reach: 9, combinatorSignals: 4, lampPower: 5e3 };
+
+/**
+ * Nuclear power. Temperatures in °C, heat capacities in J/°C.
+ * A reactor heats itself; heat flows to touching heat pipes / exchangers / reactors;
+ * exchangers above `workTemp` boil water into the same steam that boilers make.
+ */
+export const NUCLEAR = {
+  reactorPower: 40e6,
+  /** Extra heat per touching reactor that is also burning fuel. */
+  neighbourBonus: 1,
+  fuelCellEnergy: 8e9,
+  maxTemp: 1000,
+  workTemp: 500,
+  ambient: 15,
+  reactorHeatCap: 10e6,
+  pipeHeatCap: 1e6,
+  exchangerHeatCap: 1e6,
+  exchangerPower: 10e6,
+  turbinePower: 5.8e6,
+  /** Fraction of the temperature gap closed between two touching heat buildings per tick. */
+  conduction: 0.25,
 };
 
 /** Trains: speeds in tiles/tick. One car per rail tile. */

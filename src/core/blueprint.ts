@@ -1,6 +1,7 @@
-import { ENTITIES, ITEMS, MODULE_SLOTS, MODULES } from './data';
+import { CIRCUIT, ENTITIES, ITEMS, MODULE_SLOTS, MODULES } from './data';
 import type { Dir, EntityType } from './data';
-import { Assembler, Chest, Entity, Inserter, LogisticChest, Rail, Splitter, TrainStop, Underground } from './entities';
+import type { CircuitCond } from './circuit';
+import { Assembler, Chest, ConstantCombinator, Entity, Inserter, LogisticChest, parseCond, Rail, Splitter, TrainStop, Underground } from './entities';
 
 /** One entity inside a blueprint (relative coords) or a ghost (absolute coords). */
 export interface BpEntity {
@@ -17,6 +18,9 @@ export interface BpEntity {
   /** Rails: connected directions (bitmask). Train stops: station name. */
   links?: number;
   station?: string;
+  /** Circuit enable condition; constant combinator signals. (Wires themselves are not copied.) */
+  cond?: CircuitCond;
+  signals?: { item: string; count: number }[];
 }
 
 export interface Blueprint {
@@ -36,6 +40,8 @@ export function captureEntity(e: Entity): BpEntity {
   if (e instanceof LogisticChest && e.requests.length) b.requests = e.requests.map((r) => ({ ...r }));
   if (e instanceof Rail) b.links = e.links;
   if (e instanceof TrainStop) b.station = e.name;
+  if (e.cond) b.cond = { ...e.cond };
+  if (e instanceof ConstantCombinator && e.signals.length) b.signals = e.signals.map((s) => ({ ...s }));
   if (e.modules.length) b.modules = [...e.modules];
   return b;
 }
@@ -136,6 +142,15 @@ export function decodeBlueprint(text: string, id: number): Blueprint | null {
     }
     if (typeof e.links === 'number') b.links = e.links & 15;
     if (typeof e.station === 'string') b.station = e.station.slice(0, 30);
+    const cond = parseCond(e.cond);
+    if (cond) b.cond = cond;
+    if (Array.isArray(e.signals)) {
+      const sigs = (e.signals as { item?: unknown; count?: unknown }[])
+        .filter((s) => typeof s.item === 'string' && ITEMS[s.item] && typeof s.count === 'number' && Number.isFinite(s.count))
+        .slice(0, CIRCUIT.combinatorSignals)
+        .map((s) => ({ item: s.item as string, count: Math.round(s.count as number) }));
+      if (sigs.length) b.signals = sigs;
+    }
     if (Array.isArray(e.modules)) {
       const mods = (e.modules as unknown[]).filter((m): m is string => typeof m === 'string' && !!MODULES[m]).slice(0, MODULE_SLOTS[type] ?? 0);
       if (mods.length) b.modules = mods;
